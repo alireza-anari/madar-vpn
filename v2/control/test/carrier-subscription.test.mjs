@@ -68,8 +68,10 @@ test('a single issued link is hash-stored, authorized and returns only two profi
       return {bind(...args) {
         return {
           first:async()=>{
-            if(sql.includes('FROM subscriptions s ')&&sql.includes('EXISTS('))
-              return {id:'sub-1',expires_at:now+3600000};
+            if(sql.startsWith('INSERT INTO subscription_tokens')){
+              issuedHash=args[0];
+              return {expires_at:now+3600000};
+            }
             if(sql.includes('FROM subscription_tokens t'))
               return issuedHash===args[0]?{
                 id:'sub-1',state:'active',max_bytes:1000000000,used_bytes:50000,
@@ -81,10 +83,6 @@ test('a single issued link is hash-stored, authorized and returns only two profi
           },
           all:async()=>sql.includes('FROM node_allocations a ')
             ?{results:routes.map(plain)}:{results:[]},
-          run:async()=>{
-            if(sql.startsWith('INSERT INTO subscription_tokens'))issuedHash=args[0];
-            return {meta:{changes:1}};
-          },
         };
       }};
     },

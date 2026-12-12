@@ -20,6 +20,7 @@ const fakeDB=(withNode=true)=>{
         async all(){
           if(sql.includes("SELECT id FROM orders WHERE state='approved'"))
             return {results:[{id:'order-one'}]};
+          if(sql.includes('AND renew_subscription_id IS NOT NULL'))return {results:[]};
           throw Error('unexpected SQL: '+sql);
         },
       };}};

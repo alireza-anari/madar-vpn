@@ -1,3 +1,4 @@
+import {HEALTHY_NODE_SQL,capacityBindings,createRenewalOrder,renewalAvailable,compactSubscriptionId,expandSubscriptionId} from './renewals.mjs';
 import {issueTrialLink,issueCustomerTrialLink,enqueueAutoNode} from './node-auto.mjs';
 import {issueCarrierLink} from './carrier-subscription.mjs';
 import {receiveSupportPhoto,viewSupportPhoto} from './support-media.mjs';
@@ -59,32 +60,6 @@ async function upsertCustomer(db, e) {
   ).bind(e.actorId).run();
 }
 
-const HEALTHY_NODE_SQL =
-    "SELECT n.id FROM nodes n " +
-    "JOIN routes r ON r.node_id=n.id AND r.id=n.id||'_reality' " +
-    "JOIN route_carrier_variants m ON m.route_id=r.id AND m.operator='mci' " +
-      "AND m.port=443 AND m.published=1 AND m.verified_ms BETWEEN ? AND ? " +
-    "JOIN route_carrier_variants i ON i.route_id=r.id AND i.operator='irancell' " +
-      "AND i.port=8443 AND i.published=1 AND i.verified_ms BETWEEN ? AND ? " +
-    "WHERE n.retail_enabled=1 AND n.lifecycle='ready' AND n.desired_revision=n.acked_revision " +
-    "AND r.transport='reality' AND r.state='ready' AND r.verified_ms BETWEEN ? AND ? " +
-    "AND n.user_limit > (SELECT COUNT(*) FROM retail_capacity_usage a " +
-      "WHERE a.node_id=n.id) " +
-    "AND n.byte_limit - (SELECT COALESCE(SUM(a.quota_bytes),0) " +
-      "FROM retail_capacity_usage a WHERE a.node_id=n.id " +
-      ") >= ? " +
-    "AND EXISTS(SELECT 1 FROM node_health h WHERE h.node_id=n.id " +
-      "AND h.revision=n.desired_revision AND h.xray_healthy=1 AND h.stats_healthy=1 " +
-      "AND h.observed_ms BETWEEN ? AND ?) " +
-    "AND EXISTS(SELECT 1 FROM node_acks a WHERE a.node_id=n.id " +
-      "AND a.revision=n.desired_revision AND a.status='accepted' " +
-      "AND a.observed_ms BETWEEN ? AND ?) ORDER BY n.id LIMIT 1";
-
-function capacityBindings(quota,nowMs) {
-  const from=nowMs-600000;
-  return [from,nowMs,from,nowMs,from,nowMs,quota,from,nowMs,from,nowMs];
-}
-
 async function healthyNodeAvailable(db,quota,nowMs) {
   const r=await db.prepare(HEALTHY_NODE_SQL).bind(...capacityBindings(quota,nowMs)).first();
   return r?.id ?? null;
@@ -128,7 +103,9 @@ async function pendingOrder(db,id) {
   ).bind(id).first();
 }
 
-async function purchase(db,env,e,planId,nowMs) {
+async function purchase(db,env,e,planId,nowMs,renewSubscriptionId=null) {
+  if(renewSubscriptionId&&!featureEnabled(env,'RENEWAL_ENABLED'))
+    return response('تمدید در این محیط غیرفعال است؛ لطفاً پرداخت نکنید.',e.locale);
   if (!salesConfigured(env)) return response(t('ثبت سفارش در این محیط غیرفعال است؛ لطفاً پرداخت نکنید.',
     'Checkout is disabled in this environment; do not pay.',e.locale),e.locale);
   if (!PLAN_ID.test(planId)) return response(t('پلن نامعتبر است.','Invalid plan.',e.locale),e.locale);
@@ -147,7 +124,9 @@ async function purchase(db,env,e,planId,nowMs) {
   const id=crypto.randomUUID();
   const idempotency='telegram-update:' + e.updateId;
   try {
-    const inserted=await db.prepare(
+    const inserted=renewSubscriptionId
+      ?await createRenewalOrder(db,id,e,p,renewSubscriptionId,nowMs)
+      :await db.prepare(
       "INSERT INTO orders(id,customer_telegram_id,seller_telegram_id,plan_id,idempotency_key,quoted_amount,quoted_currency,held_node,quoted_bytes,quoted_days,pay_until_ms) " +
       "SELECT ?,?,(SELECT seller_telegram_id FROM customers WHERE telegram_id=?),plans.id,?,price_amount,price_currency,candidate.id,quota_bytes,duration_days,? " +
       "FROM plans CROSS JOIN ("+HEALTHY_NODE_SQL+") candidate WHERE plans.id=? AND active=1 AND price_amount=? AND price_currency=? " +
@@ -159,10 +138,14 @@ async function purchase(db,env,e,planId,nowMs) {
   } catch {
     const current=await pendingOrder(db,e.actorId);
     if (current) return response(t('سفارش باز شما: ','Your open order: ',e.locale) + current.id,e.locale);
+    const replay=await db.prepare(
+      'SELECT id,state FROM orders WHERE customer_telegram_id=? AND idempotency_key=?'
+    ).bind(e.actorId,idempotency).first();
+    if(replay)return response('این درخواست قبلاً ثبت شده است. شناسه: '+replay.id+'\nوضعیت: '+faStatus(replay.state),e.locale);
     throw new Error('purchase_rejected'); // never log sensitive information
   }
   return response(line(
-    t('✅ سفارش ثبت شد؛ هنوز هیچ کانفیگی صادر نشده است.','✅ Order recorded; no VPN configuration has been issued.',e.locale),
+    renewSubscriptionId?'✅ سفارش تمدید ثبت شد. بعد از تأیید پرداخت و سرور، حجم باقی‌مانده حفظ می‌شود و همین لینک معتبر می‌ماند.':'✅ سفارش ثبت شد؛ هنوز هیچ کانفیگی صادر نشده است.',
     t('شناسه: ','Order: ',e.locale)+id,
     t('مبلغ: ','Amount: ',e.locale)+money(p.price_amount,p.price_currency),
     '',
@@ -239,7 +222,7 @@ async function myOrders(db,e) {
 async function orderDetails(db,e,id,nowMs){
   if(!ORDER_ID.test(id))return response('⚠️ شناسه سفارش معتبر نیست.',e.locale);
   const order=await db.prepare(
-    'SELECT id,state,quoted_amount,quoted_currency,created_at,pay_until_ms FROM orders WHERE id=? AND customer_telegram_id=?'
+    'SELECT id,state,quoted_amount,quoted_currency,created_at,pay_until_ms,renew_subscription_id FROM orders WHERE id=? AND customer_telegram_id=?'
   ).bind(id,e.actorId).first();
   if(!order)return response('این سفارش در حساب شما پیدا نشد.',e.locale);
   const paymentExpired=order.state==='pending'&&order.pay_until_ms!=null&&order.pay_until_ms<=nowMs;
@@ -265,12 +248,13 @@ async function orderDetails(db,e,id,nowMs){
     '\n💳 مبلغ: '+money(order.quoted_amount,order.quoted_currency)+
     '\n📅 تاریخ ثبت: '+faDate(order.created_at)+
     '\n\nروند سفارش\n'+timeline+
-    '\n\nمرحله بعد\n'+step,e.locale,[
+    '\n\nمرحله بعد\n'+step+
+    (order.renew_subscription_id?'\nاین سفارش تمدید است. اگر تمدید اعمال نشد، با کد سفارش به پشتیبانی پیام دهید و دوباره پرداخت نکنید.':''),e.locale,[
     [{text:'🔄 تازه‌سازی وضعیت',callback_data:'v2:orders:view:'+id}]
   ]);
 }
 
-async function mySubscriptions(db,e,env) {
+async function mySubscriptions(db,e,env,nowMs) {
   const rows=(await db.prepare(
     'SELECT id,state,expires_at,max_bytes,used_bytes FROM subscriptions WHERE owner_telegram_id=? ORDER BY expires_at DESC LIMIT 5'
   ).bind(e.actorId).all()).results??[];
@@ -283,6 +267,11 @@ async function mySubscriptions(db,e,env) {
       text:'🔗 دریافت لینک اتصال · '+shortCode(x.id,8),
       callback_data:'v2:my:link:'+x.id,
     }]):[];
+  if(salesConfigured(env)&&featureEnabled(env,'RENEWAL_ENABLED')){
+    for(const x of rows)
+      if(compactSubscriptionId(x.id)&&x.state==='active'&&await renewalAvailable(db,x.id,e.actorId,0,nowMs))
+        buttons.push([{text:'🔄 تمدید · '+shortCode(x.id,8),callback_data:'v2:renew:'+x.id}]);
+  }
   return response(panelHeading('📦','اشتراک‌های من','مصرف، اعتبار و لینک اتصال')+
     '\n\n'+rows.map((x,i)=>(
       faNumber(i+1)+'. '+statusSymbol(x.state)+' '+faStatus(x.state)+
@@ -293,6 +282,26 @@ async function mySubscriptions(db,e,env) {
     )).join('\n\n──────────────\n\n')+
     '\n\n🔐 لینک اتصال خصوصی است؛ حجم دو مسیر همراه اول و ایرانسل مشترک محاسبه می‌شود.',
     e.locale,buttons);
+}
+
+async function renewalPlans(db,env,e,subId,nowMs){
+  const shortId=compactSubscriptionId(subId);
+  if(!shortId||!salesConfigured(env)||!featureEnabled(env,'RENEWAL_ENABLED')||
+     !await renewalAvailable(db,subId,e.actorId,0,nowMs))
+    return response('در حال حاضر این اشتراک قابل تمدید نیست. لطفاً پرداخت نکنید.',e.locale);
+  const plans=(await db.prepare(
+    'SELECT id,title_fa,price_amount,price_currency,quota_bytes,duration_days FROM plans '+
+    'WHERE active=1 AND price_amount>0 ORDER BY price_amount,id LIMIT 12'
+  ).all()).results??[];
+  const items=[],buttons=[];
+  for(const p of plans){
+    if(!PLAN_ID.test(p.id)||!await renewalAvailable(db,subId,e.actorId,p.quota_bytes,nowMs))continue;
+    items.push(p.title_fa+' · '+faGB(p.quota_bytes/1073741824)+' · '+faNumber(p.duration_days)+' روز · '+money(p.price_amount,p.price_currency));
+    buttons.push([{text:'تمدید با '+p.title_fa.slice(0,22),callback_data:'v2:renew:'+shortId+':'+p.id}]);
+  }
+  return response('🔄 تمدید اشتراک '+shortCode(subId,8)+'\n'+
+    'حجم بسته به حجم باقی‌مانده و مدت آن به تاریخ پایان اضافه می‌شود. لینک شما عوض نمی‌شود.\n\n'+
+    (items.join('\n')||'بسته‌ای با ظرفیت کافی پیدا نشد؛ لطفاً پرداخت نکنید.'),e.locale,buttons);
 }
 
 async function beginSupport(db,e,nowMs) {
@@ -353,7 +362,7 @@ async function adminQueue(db,e) {
 async function adminReceipt(db,e,id) {
   if(!ORDER_ID.test(id))return adminResponse('⚠️ شناسه سفارش معتبر نیست.',e.locale);
   const receipt=await db.prepare(
-    "SELECT r.telegram_file_id,o.id,o.state,o.quoted_amount,o.quoted_currency " +
+    "SELECT r.telegram_file_id,o.id,o.state,o.quoted_amount,o.quoted_currency,o.renew_subscription_id " +
     "FROM receipts r JOIN orders o ON o.id=r.order_id WHERE o.id=? AND r.state='pending' " +
     "AND o.state='receipt_submitted' LIMIT 1"
   ).bind(id).first();
@@ -362,6 +371,7 @@ async function adminReceipt(db,e,id) {
     text:frameMessage(panelHeading('🧾','بررسی رسید پرداخت','تصویر و مبلغ سفارش را با دقت تطبیق دهید')+
       '\n\n🔎 شناسه سفارش: '+id+
       '\n💳 مبلغ: '+money(receipt.quoted_amount,receipt.quoted_currency)+
+      (receipt.renew_subscription_id?'\nنوع سفارش: تمدید اشتراک':'')+
       '\n\nپس از بررسی تصویر، تصمیم خود را ثبت کنید.'),
     photoId:receipt.telegram_file_id,
     replyMarkup:{inline_keyboard:[
@@ -377,7 +387,7 @@ async function adminDecision(db,e,action,id) {
   if(!ORDER_ID.test(id))return adminResponse('⚠️ شناسه سفارش معتبر نیست.',e.locale);
   const desired=action==='approve'?'approved':'rejected';
   const old=await db.prepare(
-    "SELECT id,customer_telegram_id,state FROM orders WHERE id=?"
+    "SELECT id,customer_telegram_id,state,renew_subscription_id FROM orders WHERE id=?"
   ).bind(id).first();
   if(!old)return adminResponse('سفارش موردنظر پیدا نشد.',e.locale);
   if(old.state===desired)return adminResponse('این سفارش قبلاً بررسی شده است: '+id,e.locale);
@@ -385,7 +395,7 @@ async function adminDecision(db,e,action,id) {
     return adminResponse('این سفارش در وضعیت فعلی قابل بررسی نیست: '+faStatus(old.state),e.locale);
   const idKey='review:'+id;
   const message=action==='approve'
-    ?'✅ رسید سفارش '+id+' تأیید شد. صدور کانفیگ پس از آماده‌سازی و تأیید سرور انجام می‌شود.'
+    ?(old.renew_subscription_id?'✅ رسید تمدید '+id+' تأیید شد. نتیجه پس از تأیید سرور اعلام می‌شود.':'✅ رسید سفارش '+id+' تأیید شد. صدور کانفیگ پس از آماده‌سازی و تأیید سرور انجام می‌شود.')
     :'❌ رسید سفارش '+id+' تأیید نشد. لطفاً از بخش پشتیبانی پیگیری کنید.';
   const results=await db.batch([
     db.prepare(
@@ -911,7 +921,7 @@ export async function resolveBotAction(env,e,nowMs=Date.now()) {
       '\n\nسهمیه یک‌باره شما مصرف نشده است. لطفاً بعداً دوباره تلاش کنید.',e.locale);
   }
   if (key==='plans' || key==='/plans') return listPlans(db,env,e.locale,nowMs);
-  if (key==='my' || key==='/my') return mySubscriptions(db,e,env);
+  if (key==='my' || key==='/my') return mySubscriptions(db,e,env,nowMs);
   if (key.startsWith('my:link:')) {
     const subId=key.slice('my:link:'.length);
     if(!/^[A-Za-z0-9][A-Za-z0-9_-]{1,79}$/.test(subId))
@@ -942,6 +952,13 @@ export async function resolveBotAction(env,e,nowMs=Date.now()) {
   if (key==='privacy' || key==='/privacy') return botPage('privacy',e.locale);
   if (key==='help' || key==='/help') return botPage('help',e.locale);
   if (key==='support' || key==='/support') return beginSupport(db,e,nowMs);
+  if(key.startsWith('renew:')){
+    const parts=key.split(':');
+    if(parts.length===2)return renewalPlans(db,env,e,parts[1],nowMs);
+    const subId=parts.length===3&&expandSubscriptionId(parts[1]);
+    if(!subId)return response('در حال حاضر این اشتراک قابل تمدید نیست. لطفاً پرداخت نکنید.',e.locale);
+    return purchase(db,env,e,parts[2],nowMs,subId);
+  }
   if (key.startsWith('buy:')) return purchase(db,env,e,key.slice(4),nowMs);
   if (key==='admin:queue') {
     if (!adminAllowed(env.ADMIN_TELEGRAM_IDS,e.actorId)) return adminResponse('⛔ دسترسی به این بخش مجاز نیست.',e.locale);

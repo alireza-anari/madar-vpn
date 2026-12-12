@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reserveApprovedOrder} from '../src/provisioning.mjs';
+import {reserveApprovedOrder,reconcileApprovedOrders} from '../src/provisioning.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {readdirSync,readFileSync} from 'node:fs';
 import {availableForSale,resolveBotAction} from '../src/shop.mjs';
+import {nodeRoute,deriveNodeKey,signNodeRequest} from '../src/node-control.mjs';
+import {getCarrierFeed} from '../src/carrier-subscription.mjs';
 
 const NOW=1800000000000;
 const GB=1073741824;
@@ -219,5 +221,141 @@ test('storefront sends one receipt, requires manager approval, then reserves a s
     assert.equal(raw.prepare('SELECT count(*) n FROM subscriptions').get().n,0);
     assert.equal((await reserveApprovedOrder(env,order.id,NOW)).status,'reserved');
     assert.equal(raw.prepare('SELECT state FROM subscriptions').get().state,'pending');
+  }finally{raw.close();}
+});
+
+async function renewalFixture(){
+  const f=retailCheckoutFixture(), {raw,customerAction,adminAction,env}=f;
+  env.NODE_MASTER_KEY=btoa('n'.repeat(32)).replace(/=+$/,'');
+  env.SUBSCRIPTION_PUBLIC_ORIGIN='https://madar.example';
+  const node='ready-node01', key=await deriveNodeKey(env.NODE_MASTER_KEY,node);
+  async function nodeCall(path,payload,at=NOW){
+    const method=payload?'POST':'GET',body=payload?JSON.stringify(payload):'';
+    const nonce=crypto.randomUUID().replace(/-/g,''),stamp=Math.floor(at/1000);
+    const signature=await signNodeRequest(key,method,path,stamp,nonce,new TextEncoder().encode(body));
+    return nodeRoute(new Request('https://madar.example'+path,{method,headers:{
+      'x-madar-node-id':node,'x-madar-node-timestamp':String(stamp),
+      'x-madar-node-nonce':nonce,'x-madar-node-signature':signature,
+    },...(payload?{body}:{})}),env,at);
+  }
+  async function approve(id){
+    await customerAction('photo',NOW,{photoId:'fake_receipt_image'});
+    await adminAction('approve:'+id);
+  }
+  await customerAction('buy:monthly');
+  const first=raw.prepare('SELECT id FROM orders').get().id;
+  await approve(first);
+  const {subscriptionId}=await reserveApprovedOrder(env,first,NOW);
+  const manifest=async(at=NOW)=>(await (await nodeCall('/api/node/v1/clients',null,at)).json()).payload.clients[0];
+  const ack=async(terms={},at=NOW)=>{
+    const uuid=(await manifest(at)).uuid;
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(uuid))),x=>x.toString(16).padStart(2,'0')).join('');
+    return nodeCall('/api/node/v1/clients/ack',{revision:1,ports:[443,8443],xray_healthy:true,
+      clients:[{subscription_id:subscriptionId,uuid_sha256:hash,...terms}]},at);
+  };
+  assert.equal((await ack()).status,200);
+  raw.prepare('UPDATE subscriptions SET used_bytes=?').run(GB/2);
+  raw.exec('UPDATE nodes SET user_limit=1');
+  const original=await manifest();
+  const url=(await customerAction('my:link:'+subscriptionId)).text.match(/https:\/\/madar\.example\/s\/[A-Za-z0-9_-]+/)[0];
+  const encoded=btoa(String.fromCharCode(...subscriptionId.replace(/-/g,'').match(/../g).map(x=>parseInt(x,16))))
+    .replace(/=+$/,'').replace(/\+/g,'-').replace(/\//g,'_');
+  return {...f,approve,first,subscriptionId,original,url,ack,manifest,renewKey:'renew:'+encoded+':monthly'};
+}
+
+test('retail renewal adds frozen bytes/days at a full node, preserves the original link and waits for exact node terms',async()=>{
+  const {raw,env,customerAction,payment,approve,first,original,url,ack,manifest,renewKey,subscriptionId}=await renewalFixture();
+  try{
+    assert.equal((await getCarrierFeed(new Request(url),env,NOW)).status,200);
+    assert.ok(!(await customerAction(renewKey)).text.includes(payment));
+    env.RENEWAL_ENABLED='true';
+    assert.ok(!(await customerAction(renewKey)).text.includes(payment),'legacy UUID-only ACK must not sell renewal');
+    assert.equal((await ack({quota_bytes:original.quota_bytes,expires_at:original.expires_at})).status,200);
+    assert.ok((await customerAction('my')).replyMarkup.inline_keyboard.flat().some(b=>b.callback_data==='v2:renew:'+subscriptionId));
+    assert.ok((await customerAction(renewKey)).text.includes(payment));
+    const {id}=raw.prepare('SELECT id FROM orders WHERE id<>?').get(first);
+    await approve(id);
+    raw.exec('UPDATE plans SET quota_bytes=1,duration_days=1');
+    assert.equal((await reserveApprovedOrder(env,id,NOW)).status,'renewal_pending_node');
+    assert.equal((await reserveApprovedOrder(env,id,NOW)).status,'not_approved');
+    const renewed=await manifest();
+    assert.equal(renewed.subscription_id,subscriptionId);
+    assert.equal(renewed.uuid,original.uuid);
+    assert.equal(renewed.used_bytes,GB/2);
+    assert.equal(renewed.quota_bytes,2*GB);
+    assert.equal(renewed.expires_at,original.expires_at+30*86400000);
+    assert.equal(raw.prepare('SELECT count(*) n FROM node_allocations').get().n,1);
+    assert.equal(raw.prepare('SELECT expires_at FROM subscription_tokens').get().expires_at,renewed.expires_at);
+    assert.equal((await ack()).status,200);
+    await ack({quota_bytes:renewed.quota_bytes,expires_at:original.expires_at});
+    assert.equal(raw.prepare('SELECT state FROM orders WHERE id=?').get(id).state,'provisioning');
+    for(let i=0;i<2;i++)
+      await ack({quota_bytes:renewed.quota_bytes,expires_at:renewed.expires_at});
+    assert.equal(raw.prepare('SELECT state FROM orders WHERE id=?').get(id).state,'fulfilled');
+    assert.equal(raw.prepare("SELECT count(*) n FROM telegram_notifications WHERE id=?").get('renewal-active:'+id).n,1);
+    const after=original.expires_at+1000;
+    for(const table of ['routes','route_carrier_variants'])raw.prepare('UPDATE '+table+' SET verified_ms=?').run(after);
+    await ack({quota_bytes:renewed.quota_bytes,expires_at:renewed.expires_at},after);
+    const feed=await getCarrierFeed(new Request(url),env,after);
+    assert.equal(feed.status,200);
+    assert.equal(atob(await feed.text()).trim().split('\n').length,2);
+  }finally{raw.close();}
+});
+
+test('renewal checkout fails closed for nonowner, no extra bytes and revoked subscription',async()=>{
+  const {raw,env,customerAction,approve,original,ack,renewKey,payment,first}=await renewalFixture();
+  try{
+    env.RENEWAL_ENABLED='true';
+    await ack({quota_bytes:original.quota_bytes,expires_at:original.expires_at});
+    // A different actor has passed normal bot activation but does not own the subscription.
+    const actor='100003';
+    raw.prepare("INSERT INTO customers(telegram_id) VALUES(?)").run(actor);
+    raw.prepare("INSERT INTO telegram_bot_activations(telegram_id,channel_id,activated_ms,last_verified_ms) VALUES(?,?,?,?)")
+      .run(actor,'@fixture',NOW,NOW);
+    assert.ok(!(await customerAction(renewKey,NOW,{actorId:actor,chatId:actor})).text.includes(payment));
+    raw.prepare('UPDATE nodes SET byte_limit=?').run(2*GB-1);
+    assert.ok(!(await customerAction(renewKey)).text.includes(payment));
+    raw.prepare('UPDATE nodes SET byte_limit=?').run(2*GB);
+    assert.ok((await customerAction(renewKey)).text.includes(payment));
+    const {id}=raw.prepare('SELECT id FROM orders WHERE id<>?').get(first);
+    await approve(id);
+    raw.exec("UPDATE subscriptions SET state='revoked'");
+    for(let i=0;i<2;i++)
+      assert.equal((await reconcileApprovedOrders(env,NOW))[0].status,'renewal_review');
+    assert.equal(raw.prepare('SELECT state FROM orders WHERE id=?').get(id).state,'approved');
+    assert.equal(raw.prepare('SELECT max_bytes FROM subscriptions').get().max_bytes,GB);
+    assert.equal(raw.prepare("SELECT count(*) n FROM telegram_notifications WHERE id LIKE 'renewal-review:%'").get().n,1);
+  }finally{raw.close();}
+});
+
+test('renewal pay window will not start if original expiry precedes it; no application without accepted receipt',async()=>{
+  const {raw,env,customerAction,original,ack,renewKey,payment,first}=await renewalFixture();
+  try{
+    env.RENEWAL_ENABLED='true';
+    await ack({quota_bytes:original.quota_bytes,expires_at:original.expires_at});
+    raw.prepare('UPDATE subscriptions SET expires_at=?').run(NOW+1800000);
+    assert.ok(!(await customerAction(renewKey)).text.includes(payment));
+    raw.prepare('UPDATE subscriptions SET expires_at=?').run(original.expires_at);
+    assert.ok((await customerAction(renewKey)).text.includes(payment));
+    const {id}=raw.prepare('SELECT id FROM orders WHERE id<>?').get(first);
+    raw.prepare("UPDATE orders SET state='receipt_submitted' WHERE id=?").run(id);
+    raw.prepare("UPDATE orders SET state='approved' WHERE id=?").run(id);
+    assert.equal((await reserveApprovedOrder(env,id,NOW)).status,'renewal_review');
+    assert.equal(raw.prepare('SELECT expires_at FROM subscriptions').get().expires_at,original.expires_at);
+  }finally{raw.close();}
+});
+
+test('renewal deadline passed after payment needs review and cannot reanimate expired entitlement',async()=>{
+  const {raw,env,customerAction,approve,original,ack,renewKey,payment,first}=await renewalFixture();
+  try{
+    env.RENEWAL_ENABLED='true';
+    await ack({quota_bytes:original.quota_bytes,expires_at:original.expires_at});
+    assert.ok((await customerAction(renewKey)).text.includes(payment));
+    const {id}=raw.prepare('SELECT id FROM orders WHERE id<>?').get(first);
+    await approve(id);
+    raw.prepare('UPDATE subscriptions SET expires_at=?').run(NOW);
+    assert.equal((await reserveApprovedOrder(env,id,NOW)).status,'renewal_review');
+    assert.equal(raw.prepare('SELECT max_bytes FROM subscriptions').get().max_bytes,GB);
+    assert.equal(raw.prepare('SELECT state FROM orders WHERE id=?').get(id).state,'approved');
   }finally{raw.close();}
 });
