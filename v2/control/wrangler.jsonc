@@ -4,7 +4,7 @@
   "main": "src/index.mjs",
   "compatibility_date": "2026-11-10",
   "triggers": { "crons": ["* * * * *"] },
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": false } },
   "vars": {
     "SHOP_ENABLED": "false",
     "PROVISIONING_ENABLED": "false",
