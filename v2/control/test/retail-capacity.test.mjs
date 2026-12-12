@@ -153,3 +153,71 @@ test('only one buyer gets payment details for the final slot; cancellation relea
     assert.equal(raw.prepare('SELECT max_bytes FROM subscriptions WHERE order_id=?').get(order.id).max_bytes,GB);
   }finally{raw.close();}
 });
+
+function retailCheckoutFixture() {
+  const {DB,raw}=fixture();
+  const customer='100001', admin='100002', payment='TEST ONLY: no money or bank account';
+  raw.prepare("INSERT INTO plans(id,title_fa,title_en,price_amount,price_currency,quota_bytes,duration_days,active) VALUES('monthly','ماهانه','Monthly',100,'IRT',?,30,1)").run(GB);
+  raw.prepare("INSERT INTO customers(telegram_id,locale) VALUES(?,'fa')").run(customer);
+  raw.prepare("INSERT INTO telegram_bot_activations(telegram_id,channel_id,activated_ms,last_verified_ms) VALUES(?,?,?,?)")
+    .run(customer,'@fixture',NOW,NOW);
+  const env={DB,ADMIN_TELEGRAM_IDS:admin,SHOP_ENABLED:'true',PROVISIONING_ENABLED:'true',
+    SUBSCRIPTION_LINKS_ENABLED:'true',SUBSCRIPTION_API_ENABLED:'true',PAYMENT_INSTRUCTIONS:payment,
+    SUBSCRIPTION_CREDENTIAL_KEY:btoa('k'.repeat(32)).replace(/=+$/,'')};
+  let updateId=1000;
+  const customerAction=(key,at=NOW,extra={})=>resolveBotAction(env,{actorId:customer,chatId:customer,key,locale:'fa',updateId:++updateId,...extra},at);
+  const adminAction=(key)=>resolveBotAction(env,{actorId:admin,chatId:admin,key,locale:'fa',updateId:++updateId},NOW);
+  return {raw,customerAction,adminAction,env,payment};
+}
+
+test('expired unpaid checkout tells the customer not to pay before the cleanup job runs',async()=>{
+  const {raw,customerAction,payment}=retailCheckoutFixture();
+  try{
+    assert.match((await customerAction('buy:monthly')).text,new RegExp(payment));
+    const {id}=raw.prepare('SELECT id FROM orders').get();
+    const details=await customerAction('orders:view:'+id,NOW+1800000);
+    assert.match(details.text,/مهلت پرداخت.*گذشته/);
+    assert.match(details.text,/پرداخت نکنید/);
+    assert.ok(!details.text.includes(payment));
+  }finally{raw.close();}
+});
+
+test('retrying checkout after its own hold expires does not require the cleanup job',async()=>{
+  const {raw,customerAction,payment}=retailCheckoutFixture();
+  try{
+    raw.exec('UPDATE nodes SET user_limit=1');
+    assert.match((await customerAction('buy:monthly')).text,new RegExp(payment));
+    const later=NOW+1800000;
+    raw.prepare("UPDATE node_health SET observed_ms=?").run(later);
+    raw.prepare("UPDATE node_acks SET observed_ms=?").run(later);
+    raw.prepare("UPDATE routes SET verified_ms=?").run(later);
+    raw.prepare("UPDATE route_carrier_variants SET verified_ms=?").run(later);
+    const response=await customerAction('buy:monthly',later);
+    assert.match(response.text,new RegExp(payment));
+    assert.deepEqual(raw.prepare("SELECT state FROM orders ORDER BY pay_until_ms").all().map(row=>row.state),['cancelled','pending']);
+    assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM retail_capacity_usage").get().n,1);
+  }finally{raw.close();}
+});
+
+test('storefront sends one receipt, requires manager approval, then reserves a subscription but does not activate it early',async()=>{
+  const {raw,customerAction,adminAction,env}=retailCheckoutFixture();
+  try{
+    await customerAction('buy:monthly');
+    const order=raw.prepare('SELECT id FROM orders').get();
+    assert.match((await customerAction('photo',NOW,{photoId:'fake_receipt_image'})).text,/رسید ثبت شد/);
+    await customerAction('photo',NOW,{photoId:'fake_receipt_retry'});
+    assert.equal(raw.prepare('SELECT count(*) n FROM receipts').get().n,1);
+    assert.equal(raw.prepare('SELECT count(*) n FROM telegram_notifications').get().n,1);
+    assert.equal((await adminAction('admin:receipt:'+order.id)).photoId,'fake_receipt_image');
+    assert.match((await customerAction('approve:'+order.id)).text,/دسترسی/);
+    await adminAction('admin:review:approve:'+order.id);
+    assert.equal(raw.prepare('SELECT state FROM orders').get().state,'receipt_submitted');
+    await adminAction('approve:'+order.id);
+    await adminAction('approve:'+order.id);
+    assert.equal(raw.prepare('SELECT state FROM receipts').get().state,'accepted');
+    assert.equal(raw.prepare('SELECT state FROM orders').get().state,'approved');
+    assert.equal(raw.prepare('SELECT count(*) n FROM subscriptions').get().n,0);
+    assert.equal((await reserveApprovedOrder(env,order.id,NOW)).status,'reserved');
+    assert.equal(raw.prepare('SELECT state FROM subscriptions').get().state,'pending');
+  }finally{raw.close();}
+});

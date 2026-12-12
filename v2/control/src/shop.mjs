@@ -132,6 +132,13 @@ async function purchase(db,env,e,planId,nowMs) {
   if (!salesConfigured(env)) return response(t('ثبت سفارش در این محیط غیرفعال است؛ لطفاً پرداخت نکنید.',
     'Checkout is disabled in this environment; do not pay.',e.locale),e.locale);
   if (!PLAN_ID.test(planId)) return response(t('پلن نامعتبر است.','Invalid plan.',e.locale),e.locale);
+  // Release only this buyer's expired, unpaid hold. A submitted receipt
+  // is never cancelled here, and existing admin test orders are not touched.
+  await db.prepare(
+    "UPDATE orders SET state='cancelled',updated_at=CURRENT_TIMESTAMP " +
+    "WHERE customer_telegram_id=? AND state='pending' AND pay_until_ms<=? " +
+    "AND substr(idempotency_key,1,7)<>'direct:' AND substr(idempotency_key,1,10)<>'admin-e2e:'"
+  ).bind(e.actorId,nowMs).run();
   const active=await pendingOrder(db,e.actorId);
   if (active) return response('ℹ️ یک سفارش باز دارید.\nشناسه: '+active.id+
     '\nوضعیت: '+faStatus(active.state),e.locale);
@@ -229,13 +236,16 @@ async function myOrders(db,e) {
       callback_data:'v2:orders:view:'+o.id}]));
 }
 
-async function orderDetails(db,e,id){
+async function orderDetails(db,e,id,nowMs){
   if(!ORDER_ID.test(id))return response('⚠️ شناسه سفارش معتبر نیست.',e.locale);
   const order=await db.prepare(
-    'SELECT id,state,quoted_amount,quoted_currency,created_at FROM orders WHERE id=? AND customer_telegram_id=?'
+    'SELECT id,state,quoted_amount,quoted_currency,created_at,pay_until_ms FROM orders WHERE id=? AND customer_telegram_id=?'
   ).bind(id,e.actorId).first();
   if(!order)return response('این سفارش در حساب شما پیدا نشد.',e.locale);
-  const step={
+  const paymentExpired=order.state==='pending'&&order.pay_until_ms!=null&&order.pay_until_ms<=nowMs;
+  const step=paymentExpired
+    ? '⌛ مهلت پرداخت این سفارش گذشته است. برای این سفارش پرداخت نکنید. اگر قبلاً پرداخت کرده‌اید، کد سفارش را به پشتیبانی بدهید.'
+    :{
     pending:'📷 تصویر رسید پرداخت را همین‌جا در ربات بفرستید. پیش از پرداخت، اطلاعات سفارش را بررسی کنید.',
     receipt_submitted:'⏳ رسید دریافت شده و در صف بررسی مدیر است. نیازی به ارسال دوباره نیست.',
     approved:'✅ رسید تأیید شده است. آماده‌سازی اشتراک به تأیید سرور بستگی دارد.',
@@ -248,9 +258,10 @@ async function orderDetails(db,e,id){
   const stage=({pending:1,receipt_submitted:2,approved:3,provisioning:4,fulfilled:5})[order.state]??0;
   const stages=['ثبت سفارش','ارسال رسید','بررسی پرداخت','آماده‌سازی سرویس','تحویل اشتراک'];
   const timeline=stages.map((label,i)=>(stage>i?'🟢 ':'⚪ ')+label).join('\n');
+  const shownStatus=paymentExpired?'⌛ مهلت پرداخت گذشته':statusSymbol(order.state)+' '+faStatus(order.state);
   return response(panelHeading('🧾','جزئیات سفارش','پیگیری مرحله‌به‌مرحله')+
     '\n\n🔎 کد پیگیری: '+order.id+
-    '\nوضعیت: '+statusSymbol(order.state)+' '+faStatus(order.state)+
+    '\nوضعیت: '+shownStatus+
     '\n💳 مبلغ: '+money(order.quoted_amount,order.quoted_currency)+
     '\n📅 تاریخ ثبت: '+faDate(order.created_at)+
     '\n\nروند سفارش\n'+timeline+
@@ -622,7 +633,7 @@ export async function resolveBotAction(env,e,nowMs=Date.now()) {
       const body=home.text.startsWith('🌐  مــدار\n')
         ?home.text.slice('🌐  مــدار\n'.length):home.text;
       return {...home,text:frameMessage(
-        '✅ عضویت شما در کانال اطلاع‌رسانی تأیید شد و ربات مدار برای حساب شما فعال است. اکنون می‌توانید به اپ مدار برگردید و ورود را انجام دهید.\n\n'+body
+        '✅ عضویت شما در کانال اطلاع‌رسانی تأیید شد و ربات مدار برای حساب شما فعال است. از همین ربات می‌توانید بسته‌ها، سفارش‌ها و اشتراک‌های خود را مدیریت کنید.\n\n'+body
       )};
     }
     if(activation.state==='not_member')
@@ -926,7 +937,7 @@ export async function resolveBotAction(env,e,nowMs=Date.now()) {
     ),e.locale);
   }
   if (key==='orders' || key==='/orders') return myOrders(db,e);
-  if (key.startsWith('orders:view:')) return orderDetails(db,e,key.slice('orders:view:'.length));
+  if (key.startsWith('orders:view:')) return orderDetails(db,e,key.slice('orders:view:'.length),nowMs);
   if (key==='status' || key==='/status') return liveServiceStatus(env,e,nowMs);
   if (key==='privacy' || key==='/privacy') return botPage('privacy',e.locale);
   if (key==='help' || key==='/help') return botPage('help',e.locale);
