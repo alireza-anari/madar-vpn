@@ -34,9 +34,10 @@ test('an active subscription can issue a sign-in token while route metadata is t
     SUBSCRIPTION_CREDENTIAL_KEY:key,
     DB:{prepare(sql){return {bind(...args){
       return {
-        first:async()=>sql.includes('SELECT s.id,s.expires_at')
-          ?{id:'sub-1',expires_at:1_900_003_600_000}:null,
-        run:async()=>{if(sql.includes('INSERT INTO subscription_tokens'))inserted.push(args);return {meta:{changes:1}};},
+        first:async()=>{
+          if(!sql.startsWith('INSERT INTO subscription_tokens'))return null;
+          inserted.push(args);return {expires_at:1_900_003_600_000};
+        },
       };
     }};}},
   };

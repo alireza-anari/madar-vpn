@@ -260,20 +260,20 @@ export async function issueActiveToken(env,subId,nowMs=Date.now()) {
   if(!featureEnabled(env,'SUBSCRIPTION_API_ENABLED') &&
      !await isAdminE2eSubscription(env,subId,nowMs)&&
      !await isAdminDirectSubscription(env,subId,nowMs))return null;
+  const entropy=crypto.getRandomValues(new Uint8Array(32));
+  const token=btoa(String.fromCharCode(...entropy)).replace(/=+$/,'').replace(/\+/g,'-').replace(/\//g,'_');
+  const hash=await tokenDigest(token);
+  // Read and persist the expiry in the same statement so link issuance cannot
+  // race with an extension and leave a brand-new link with the old expiry.
   const row=await env.DB.prepare(
-    "SELECT s.id,s.expires_at FROM subscriptions s " +
+    "INSERT INTO subscription_tokens(token_hash,subscription_id,expires_at) "+
+    "SELECT ?,s.id,s.expires_at FROM subscriptions s " +
     "JOIN subscription_credentials c ON c.subscription_id=s.id AND c.key_version=1 " +
     "JOIN customers owner ON owner.telegram_id=s.owner_telegram_id " +
     "WHERE s.id=? AND s.state='active' AND owner.state='active' AND s.expires_at>? " +
     "AND s.max_bytes>0 AND s.used_bytes<s.max_bytes " +
-    "AND EXISTS(SELECT 1 FROM node_allocations a WHERE a.subscription_id=s.id AND a.state='active')"
-  ).bind(subId,nowMs).first();
-  if(!row) return null;
-  const entropy=crypto.getRandomValues(new Uint8Array(32));
-  const token=btoa(String.fromCharCode(...entropy)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-  const hash=await tokenDigest(token);
-  await env.DB.prepare(
-    'INSERT INTO subscription_tokens(token_hash,subscription_id,expires_at) VALUES(?,?,?)'
-  ).bind(hash,subId,row.expires_at).run();
-  return {token,expires_at:row.expires_at};
+    "AND EXISTS(SELECT 1 FROM node_allocations a WHERE a.subscription_id=s.id AND a.state='active') "+
+    "RETURNING expires_at"
+  ).bind(hash,subId,nowMs).first();
+  return row?{token,expires_at:row.expires_at}:null;
 }

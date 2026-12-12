@@ -78,6 +78,8 @@ class FirstClientActivationTests(unittest.TestCase):
                     self.assertEqual(payload['clients'][0],{
                         'subscription_id':SUB_ID,
                         'uuid_sha256':hashlib.sha256(CLIENT_UUID.encode('ascii')).hexdigest(),
+                        'quota_bytes':policy['clients'][0]['quota_bytes'],
+                        'expires_at':policy['clients'][0]['expires_at'],
                     })
                     self.assertEqual(payload['ports'],[443,8443])
                     events.append('client-ack')

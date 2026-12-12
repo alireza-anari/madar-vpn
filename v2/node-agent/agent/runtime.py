@@ -733,7 +733,8 @@ class Runtime:
             'usage':[{'subscription_id':r['id'],'sequence':r['sequence'],
                       'cumulative_bytes':r['total']} for r in ledger.reportable()],
             'clients':[{'subscription_id':c['subscription_id'],
-                        'uuid_sha256':hashlib.sha256(c['uuid'].encode('ascii')).hexdigest()}
+                        'uuid_sha256':hashlib.sha256(c['uuid'].encode('ascii')).hexdigest(),
+                        'quota_bytes':c['quota_bytes'],'expires_at':c['expires_at']}
                        for c in active],
             'removed':[r['id'] for r in ledger.all() if not r['present'] or not r['installed']],
         },now_ms)
@@ -807,7 +808,9 @@ class Runtime:
                       'policy_until_ms','deadline_boot_ms') if k in old}
                 lease.setdefault('deadline_boot_ms',boot_ms()+lease['policy_until_ms']-now_ms)
             now_ms=int(self.clock()*1000)
-            active=[{'subscription_id':r['id'],'uuid':r['uuid']} for r in ledger.active(now_ms)]
+            active=[{'subscription_id':r['id'],'uuid':r['uuid'],
+                     'quota_bytes':r['quota'],'expires_at':r['expires_ms']}
+                    for r in ledger.active(now_ms)]
             current=self.apply(ledger,active,lease,current) or current
             now_ms=int(self.clock()*1000)
             if fenced(self.state) or lease_remaining(lease,now_ms)<=0:

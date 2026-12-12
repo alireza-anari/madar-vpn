@@ -230,8 +230,10 @@ async function clientAck(env,identity,nowMs) {
        !HEX64.test(member?.uuid_sha256??''))
       return safeJson({error:'bad_request'},400);
     const row=await env.DB.prepare(
-      "SELECT c.ciphertext_b64,c.nonce_b64,c.key_version,s.state,s.order_id,s.expires_at,"+
-      "o.state AS order_state,COALESCE(o.quoted_days,p.duration_days) AS duration_days,s.owner_telegram_id "+
+      "SELECT c.ciphertext_b64,c.nonce_b64,c.key_version,s.state,s.order_id,s.expires_at,s.max_bytes,"+
+      "o.state AS order_state,COALESCE(o.quoted_days,p.duration_days) AS duration_days,s.owner_telegram_id,"+
+      "EXISTS(SELECT 1 FROM orders renew WHERE renew.renew_subscription_id=s.id AND renew.held_node=a.node_id "+
+      "AND renew.state='provisioning') AS renewing "+
       "FROM node_allocations a JOIN subscriptions s ON s.id=a.subscription_id "+
       "JOIN subscription_credentials c ON c.subscription_id=s.id "+
       "JOIN customers u ON u.telegram_id=s.owner_telegram_id "+
@@ -270,14 +272,31 @@ async function clientAck(env,identity,nowMs) {
       ).bind('client-active:'+member.subscription_id,row.owner_telegram_id,
         '✅ اشتراک مدار فعال شد. کانفیگ را از بخش «اشتراک‌های من» دریافت کنید.',nowMs));
     }
+    const exactTerms=row.state==='active'&&Number.isSafeInteger(member.quota_bytes)&&
+      Number.isSafeInteger(member.expires_at)&&member.quota_bytes===row.max_bytes&&member.expires_at===row.expires_at;
     commands.push(env.DB.prepare(
-      "INSERT INTO node_client_acks(node_id,subscription_id,revision,credential_sha256,observed_ms) "+
-      "VALUES(?,?,?,?,?) ON CONFLICT(node_id,subscription_id) DO UPDATE SET "+
+      "INSERT INTO node_client_acks(node_id,subscription_id,revision,credential_sha256,observed_ms,terms_observed_ms) "+
+      "VALUES(?,?,?,?,?,CASE WHEN EXISTS(SELECT 1 FROM subscriptions WHERE id=? AND max_bytes=? AND expires_at=? "+
+      "AND state='active') THEN ? ELSE NULL END) ON CONFLICT(node_id,subscription_id) DO UPDATE SET "+
       "revision=excluded.revision,credential_sha256=excluded.credential_sha256,"+
-      "observed_ms=excluded.observed_ms WHERE node_client_acks.revision<>excluded.revision OR "+
+      "observed_ms=excluded.observed_ms,terms_observed_ms=excluded.terms_observed_ms "+
+      "WHERE node_client_acks.revision<>excluded.revision OR "+
       "node_client_acks.credential_sha256<>excluded.credential_sha256 OR "+
+      "(excluded.terms_observed_ms IS NULL)<>(node_client_acks.terms_observed_ms IS NULL) OR "+
       "excluded.observed_ms>=node_client_acks.observed_ms+?"
-    ).bind(identity.id,member.subscription_id,b.revision,current,nowMs,CLIENT_ACK_REFRESH_MS));
+    ).bind(identity.id,member.subscription_id,b.revision,current,nowMs,member.subscription_id,
+      exactTerms?member.quota_bytes:null,exactTerms?member.expires_at:null,exactTerms?nowMs:null,CLIENT_ACK_REFRESH_MS));
+    if(exactTerms&&row.renewing)commands.push(env.DB.prepare(
+      "UPDATE orders SET state='fulfilled',updated_at=CURRENT_TIMESTAMP "+
+      "WHERE renew_subscription_id=? AND held_node=? AND state='provisioning' AND renew_applied_ms<=? "+
+      "AND EXISTS(SELECT 1 FROM subscriptions s JOIN customers c ON c.telegram_id=s.owner_telegram_id "+
+      "JOIN node_allocations a ON a.subscription_id=s.id AND a.node_id=orders.held_node "+
+      "JOIN nodes n ON n.id=a.node_id "+
+      "WHERE s.id=orders.renew_subscription_id AND c.state='active' AND a.state='active' "+
+      "AND n.lifecycle='ready' AND n.desired_revision=? AND n.acked_revision=? "+
+      "AND s.state='active' AND s.expires_at>? AND s.max_bytes>s.used_bytes "+
+      "AND s.max_bytes=? AND s.expires_at=?)"
+    ).bind(member.subscription_id,identity.id,nowMs,b.revision,b.revision,nowMs,member.quota_bytes,member.expires_at));
   }
   await env.DB.batch(commands);
   return safeJson({ok:true,applied:members.length});
