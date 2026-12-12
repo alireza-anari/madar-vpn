@@ -50,16 +50,20 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?Independent staging deploy token required}"
           grep -q '"name": "madar-v2-staging"' v2/control/wrangler.jsonc
           grep -q "$DB_ID" v2/control/wrangler.jsonc
-          grep -q '"keep_vars": true' v2/control/wrangler.jsonc
+          jq -e '.keep_vars == true and (.vars | has("ADMIN_TELEGRAM_IDS") | not)' v2/control/wrangler.jsonc >/dev/null
           ! grep -q 'f59e160f-89ab-4a90-a4dc-f257883d5a61' v2/control/wrangler.jsonc
           (cd v2/control && npm run check && npm test)
           python3 v2/control/test/schema.test.py
           (cd v2/node-agent && python3 -m unittest discover -s tests)
-      - name: Confirm remote Worker still uses staging D1
+      - name: Confirm staging D1 and capture dashboard admin fingerprint
         run: |
-          curl -fsS --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/madar-v2-staging/settings" |
-            jq -e --arg db "$DB_ID" '.success == true and any(.result.bindings[]; .type=="d1" and .name=="DB" and .id==$db)' >/dev/null
+          set -euo pipefail
+          settings="$(curl -fsS --retry 2 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/madar-v2-staging/settings")"
+          jq -e --arg db "$DB_ID" '.success == true and any(.result.bindings[]; .type=="d1" and .name=="DB" and (.id==$db or .database_id==$db))' <<< "$settings" >/dev/null
+          fingerprint="$(node v2/control/scripts/staging-admin-guard.mjs <<< "$settings")"
+          echo "::add-mask::$fingerprint"
+          echo "STAGING_ADMIN_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
       - name: Set isolated Android login feature bindings
         run: |
           set -euo pipefail
@@ -140,6 +144,8 @@ jobs:
             any(.result.bindings[]; .name=="PROVISIONING_ENABLED" and .text=="false") and
             any(.result.bindings[]; .name=="SUBSCRIPTION_LINKS_ENABLED" and .text=="false")
           ' >/dev/null
+          : "${STAGING_ADMIN_FINGERPRINT:?Missing pre-deploy admin fingerprint}"
+          node v2/control/scripts/staging-admin-guard.mjs "$STAGING_ADMIN_FINGERPRINT" <<< "$settings"
           echo STAGING_RELEASE_VERIFIED
       - name: Roll back only V2 Worker code if post-deploy verification failed
         if: failure() && steps.deploy_v2.outcome == 'success'
