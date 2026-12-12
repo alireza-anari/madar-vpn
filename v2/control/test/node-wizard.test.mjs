@@ -38,3 +38,21 @@ test('wizard initiates and cancellation only use one owner session row',async()=
   assert.deepEqual(calls[0].values,['123',601000]);
   assert.deepEqual(calls[1].values,['123']);
 });
+
+test('secure onboarding opens the configured HTTPS host, not another environment',async()=>{
+  const result=await beginNodeWizard(null,'100001',1000,{
+    RUNNER_ENROLLMENT_ENABLED:'true',
+    NODE_ENROLLMENT_PUBLIC_ORIGIN:'https://join.madar.example/',
+  });
+  assert.equal(result.replyMarkup.inline_keyboard[0][0].web_app.url,'https://join.madar.example/enroll');
+});
+
+test('secure onboarding fails closed when the environment does not have a safe enrollment host',async()=>{
+  for(const origin of [undefined,'http://join.madar.example','https://user@join.madar.example','https://join.madar.example/another-path','https://join.madar.example/?next=other']){
+    const result=await beginNodeWizard(null,'100001',1000,{
+      RUNNER_ENROLLMENT_ENABLED:'true',NODE_ENROLLMENT_PUBLIC_ORIGIN:origin,
+    });
+    assert.ok(!result.replyMarkup.inline_keyboard.flat().some(button=>button.web_app));
+    assert.match(result.text,/آدرس.*تنظیم نشده/);
+  }
+});

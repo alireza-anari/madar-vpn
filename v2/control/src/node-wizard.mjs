@@ -18,16 +18,34 @@ export function newNodePrompt() {
   ]}};
 }
 
+function enrollmentFormUrl(value) {
+  if(typeof value!=='string')return null;
+  try{
+    const origin=new URL(value);
+    if(origin.protocol!=='https:'||origin.username||origin.password||origin.port||
+       origin.pathname!=='/'||origin.search||origin.hash)return null;
+    return new URL('/enroll',origin).href;
+  }catch{return null;}
+}
+
 export async function beginNodeWizard(db,actor,nowMs,env=null) {
-  if(env?.RUNNER_ENROLLMENT_ENABLED==='true')return {
-    text:frameMessage(panelHeading('🖥','افزودن امن سرور','فرایند نصب خودکار و کنترل‌شده')+
-      '\n\nفرم امن را باز کنید؛ بررسی اتصال و نصب توسط اجراکننده انجام می‌شود.\n'+
-      '🔐 رمز عبور یا کلید خصوصی را در پیام تلگرام ارسال نکنید.'),
-    replyMarkup:{inline_keyboard:[
-      [{text:'🔒 باز کردن فرم امن افزودن سرور',web_app:{url:'https://madar-v2-staging.alirezaanari117.workers.dev/enroll'}}],
-      [{text:'↩️ مدیریت سرورها',callback_data:'v2:admin:nodes'}],
-    ]}
-  };
+  if(env?.RUNNER_ENROLLMENT_ENABLED==='true'){
+    const url=enrollmentFormUrl(env.NODE_ENROLLMENT_PUBLIC_ORIGIN);
+    const back=[{text:'↩️ مدیریت سرورها',callback_data:'v2:admin:nodes'}];
+    if(!url)return {
+      text:frameMessage('⛔ آدرس فرم امن افزودن سرور برای این محیط تنظیم نشده است. هیچ اطلاعاتی در چت نفرستید.'),
+      replyMarkup:{inline_keyboard:[back]},
+    };
+    return {
+      text:frameMessage(panelHeading('🖥','افزودن امن سرور','فرایند نصب خودکار و کنترل‌شده')+
+        '\n\nفرم امن را باز کنید؛ بررسی اتصال و نصب توسط اجراکننده انجام می‌شود.\n'+
+        '🔐 رمز عبور یا کلید خصوصی را در پیام تلگرام ارسال نکنید.'),
+      replyMarkup:{inline_keyboard:[
+        [{text:'🔒 باز کردن فرم امن افزودن سرور',web_app:{url}}],
+        back,
+      ]}
+    };
+  }
   await db.prepare(
     "INSERT INTO admin_node_sessions(telegram_id,mode,expires_ms) VALUES(?,'add',?) "+
     "ON CONFLICT(telegram_id) DO UPDATE SET mode='add',expires_ms=excluded.expires_ms"

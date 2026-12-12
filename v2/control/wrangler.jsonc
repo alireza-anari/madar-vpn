@@ -12,7 +12,8 @@
     "SUBSCRIPTION_LINKS_ENABLED": "false",
     "V2_BOT_AUTO_ACTIVATE": "true",
     "ANDROID_LOGIN_ENABLED": "true",
-    "BOT_USERNAME": "Madar_v2_bot"
+    "BOT_USERNAME": "Madar_v2_bot",
+    "NODE_ENROLLMENT_PUBLIC_ORIGIN": "https://madar-v2-staging.alirezaanari117.workers.dev"
   },
   "keep_vars": true,
   "secrets": { "required": ["BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET"] },

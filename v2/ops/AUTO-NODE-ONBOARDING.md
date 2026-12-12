@@ -38,3 +38,12 @@ independent approval gates.
 
 Workflow must not use ssh-keyscan without pinning, StrictHostKeyChecking=no,
 or any GitHub secret directly on an untrusted pull-request checkout.
+
+## Secure runner web form
+
+When `RUNNER_ENROLLMENT_ENABLED=true`, set `NODE_ENROLLMENT_PUBLIC_ORIGIN`
+to the HTTPS origin of the Worker that serves that environment's `/enroll`
+form (origin only, no path or credentials). The staging configuration sets
+its own origin. Configure a separate origin before launching any production
+V2 enrollment. The bot hides the enrollment button if the origin is unset
+or invalid; it never falls back to another environment for credential entry.
