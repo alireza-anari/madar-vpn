@@ -37,3 +37,7 @@ Publish merged PR #79 (`7bf37ca8219b838bca6028e17fe5482f1cfac2d7`) only to the e
 ## December 12 V2 paid renewals
 
 Deploy merged PR #80 (`a29e3aea9a12421d9989a587a73994ff2e2cc24f`) to the isolated `madar-v2-staging` Worker and apply migration 0033 only to its existing V2 staging database. Leave retail checkout and renewal checkout disabled, preserve the administrator allowlist, and do not touch V1 or any installed node.
+
+## December 12 V2 launch isolation and installer pin
+
+Deploy merged PR #81 (`af486c0f3c72a40438efafb9a34d914d67ac9617`) to the isolated `madar-v2-staging` Worker. No new D1 migration, no VPS job dispatch, and no V1 changes. Keep checkout closed and preserve the administrator allowlist. Verify that staging invocation URL logs are disabled.
