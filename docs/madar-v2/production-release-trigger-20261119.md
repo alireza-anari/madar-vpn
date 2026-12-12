@@ -29,3 +29,7 @@ Publish merged PR #77 (squash commit 67c7aa2f4194e99af1da4b3c71fc9c7564fd0adc) t
 ## December 12 staging admin preservation
 
 Publish merged PR #78 (`fc97eb1641719184ace27bb97fcdad3f4eb9a014`) only to the existing V2 staging Worker. The staging D1 has all source migrations already applied. Retain the dashboard allowlist, confirm its fingerprint after deployment, keep public sales disabled, and leave V1 untouched.
+
+## December 12 Telegram checkout and enrollment
+
+Publish merged PR #79 (`7bf37ca8219b838bca6028e17fe5482f1cfac2d7`) only to the existing V2 staging Worker and its isolated database. Keep protected admin settings, public sales, and production V1 unchanged. This release adds no migrations and does not issue subscriptions.
