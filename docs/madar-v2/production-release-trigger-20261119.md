@@ -33,3 +33,7 @@ Publish merged PR #78 (`fc97eb1641719184ace27bb97fcdad3f4eb9a014`) only to the e
 ## December 12 Telegram checkout and enrollment
 
 Publish merged PR #79 (`7bf37ca8219b838bca6028e17fe5482f1cfac2d7`) only to the existing V2 staging Worker and its isolated database. Keep protected admin settings, public sales, and production V1 unchanged. This release adds no migrations and does not issue subscriptions.
+
+## December 12 V2 paid renewals
+
+Deploy merged PR #80 (`a29e3aea9a12421d9989a587a73994ff2e2cc24f`) to the isolated `madar-v2-staging` Worker and apply migration 0033 only to its existing V2 staging database. Leave retail checkout and renewal checkout disabled, preserve the administrator allowlist, and do not touch V1 or any installed node.
