@@ -22,24 +22,33 @@ trap cleanup EXIT
 python3 - <<'PY'
 import pathlib,subprocess,sys,uuid
 sys.path.insert(0,str(pathlib.Path('../runner').resolve()))
-from consumer import install
+import consumer
+# The production installer returns a fixed stage code to avoid disclosing
+# credentials. On this disposable CI VM, also return exception class and
+# function through stderr, never the message, arguments, URLs or traceback.
+original=consumer.REMOTE
+consumer.REMOTE=original.replace(
+    "except Exception:\n",
+    "except Exception as error:\n"
+    "    import sys, traceback\n"
+    "    frames = traceback.extract_tb(error.__traceback__)\n"
+    "    print('CI remote stage=%s class=%s function=%s' % (stage, type(error).__name__, "
+    "frames[-1].name if frames else 'unknown'), file=sys.stderr)\n",
+)
+assert consumer.REMOTE!=original
 class LocalTransport:
     def run(self,command,stdin_data=b'',timeout=30):
-        # Exact SSH command and package, on this ephemeral CI host only.
         result=subprocess.run(command,shell=True,input=stdin_data,capture_output=True,timeout=timeout,check=True)
+        for line in result.stderr.splitlines():
+            if line.startswith(b'CI remote stage='):
+                print(line.decode('ascii'),file=sys.stderr)
         return result.stdout
 job=dict(id=str(uuid.uuid4()),nodeId='test-ci-native',targetIp='8.8.4.4',
          mode='fresh',port=22,username='root',kind='v2-install')
-try:
-    import base64
-    # Disposable, non-production HKDF-shaped node key. The Worker is not used.
-    test_key=base64.urlsafe_b64encode(bytes([73])*32).rstrip(b'=').decode()
-    result=install(LocalTransport(),job,lambda:None,node_key=test_key)
-except Exception:
-    # CI has no server/user credentials. Surface the fixed ReconcileError
-    # chain on the disposable host, never enable this on a user VPS.
-    subprocess.run(['sudo','python3','-c',"from agent.fresh_dual import enable; enable('test-ci-native','8.8.4.4')"],check=False)
-    raise
+import base64
+# Disposable, non-production HKDF-shaped node key. The Worker is not used.
+test_key=base64.urlsafe_b64encode(bytes([73])*32).rstrip(b'=').decode()
+result=consumer.install(LocalTransport(),job,lambda:None,node_key=test_key)
 assert set(result)=={'public_key','short_id','server_name','uuid'}
 print('Verified exact remote package/bootstrap/dual/metadata flow; no client credentials logged')
 PY

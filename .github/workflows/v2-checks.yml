@@ -62,7 +62,8 @@ jobs:
           ! grep -q '"name": "madar-sales-bot"' v2/control/wrangler.jsonc
 
   v2-node-config-validation:
-    runs-on: ubuntu-latest
+    # Match the on-demand deployment executor.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4

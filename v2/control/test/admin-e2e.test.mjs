@@ -6,6 +6,7 @@ import {resolveBotAction} from '../src/shop.mjs';
 import {nodeUiRef} from '../src/node-admin.mjs';
 import {deriveNodeKey,signNodeRequest,nodeRoute} from '../src/node-control.mjs';
 import {getCarrierFeed} from '../src/carrier-subscription.mjs';
+import {reserveApprovedOrder,reconcileApprovedOrders} from '../src/provisioning.mjs';
 
 const NOW=1800000000000,ADMIN='100001',NODE='e2e-node-01';
 const key=btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))
@@ -167,4 +168,30 @@ test('revoking a pending test cancels its order and retains capacity until the r
   assert.equal(raw.prepare('SELECT state FROM orders').get().state,'cancelled');
   assert.equal(raw.prepare('SELECT state FROM node_allocations').get().state,'reserved');
   raw.close();
+});
+
+test('commercial cron cannot place an owner-only test on another healthy node',async()=>{
+  const {raw,env}=fixture(),ref=await nodeUiRef(NODE),other='other-retail-01';
+  try{
+    raw.prepare("UPDATE node_health SET observed_ms=? WHERE node_id=?").run(NOW-700000,NODE);
+    await resolveBotAction(env,event(ADMIN,'admin:configs:e2e:start:'+ref),NOW);
+    const orderId='e2e-'+ref;
+    assert.equal(raw.prepare('SELECT state FROM orders WHERE id=?').get(orderId).state,'approved');
+    raw.prepare("INSERT INTO nodes(id,provider,region,lifecycle,user_limit,byte_limit,desired_revision,acked_revision,retail_enabled) "+
+      "VALUES(?,'test','eu','ready',20,536870912000,1,1,1)").run(other);
+    raw.prepare("INSERT INTO routes(id,node_id,transport,state,verified_ms) VALUES(?,?,'reality','ready',?)")
+      .run(other+'_reality',other,NOW);
+    for(const [op,port] of [['mci',443],['irancell',8443]])
+      raw.prepare("INSERT INTO route_carrier_variants(route_id,operator,host,port,server_name,reality_public_key,reality_short_id,published,verified_ms) "+
+        "VALUES(?,?,?,?,?,?,?,1,?)").run(other+'_reality',op,'198.51.100.3',port,'www.cloudflare.com','b'.repeat(43),'acbd',NOW);
+    raw.prepare("INSERT INTO node_health(node_id,revision,observed_ms,xray_healthy,stats_healthy) VALUES(?,1,?,1,1)")
+      .run(other,NOW);
+    env.PROVISIONING_ENABLED='true';
+    assert.deepEqual(await reconcileApprovedOrders(env,NOW),[]);
+    assert.equal((await reserveApprovedOrder(env,orderId,NOW,other)).status,'bad_target_node');
+    assert.equal(raw.prepare('SELECT count(*) n FROM node_allocations').get().n,0);
+    raw.prepare("UPDATE node_health SET observed_ms=? WHERE node_id=?").run(NOW,NODE);
+    await resolveBotAction(env,event(ADMIN,'admin:configs:e2e:start:'+ref),NOW);
+    assert.equal(raw.prepare('SELECT node_id FROM node_allocations').get().node_id,NODE);
+  }finally{raw.close();}
 });
