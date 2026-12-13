@@ -70,6 +70,15 @@ export async function e2eAction(env,actor,action,ref,nowMs=Date.now()){
      (node.lifecycle!=='ready'||node.desired_revision!==node.acked_revision))
     return view('⏸ سرور اکنون آماده نیست؛ تست جدید یا صدور لینک مجاز نیست. لغو تست قبلی همچنان ممکن است.',[
       btn('🔄 مشاهده وضعیت','status:'+ref)]);
+  if(action==='decline'){
+    if(state)return e2eAction(env,actor,'status',ref,nowMs);
+    await db.prepare(
+      "INSERT OR IGNORE INTO audit_events(event_id,actor_id,object_type,object_id,verb) "+
+      "SELECT ?,?,'sandbox',?,'simulated_decline' WHERE NOT EXISTS (SELECT 1 FROM orders WHERE id=?)"
+    ).bind('sandbox:decline:'+ref,actor,orderId(ref),orderId(ref)).run();
+    return view('پرداخت آزمایشی ناموفق بود. مبلغی برداشت نشد. برای بررسی وضعیت یا تلاش مجدد برگردید.',[
+      btn('↩️ بازگشت به خرید آزمایشی','view:'+ref)]);
+  }
   if(action==='view'){
     if(state)return e2eAction(env,actor,'status',ref,nowMs);
     return view(panelHeading('🧪','تست صدور واقعی',node.id)+
@@ -77,7 +86,8 @@ export async function e2eAction(env,actor,action,ref,nowMs=Date.now()){
       'رایگان با ظرفیت ۱۰۰ مگابایت و مدت ۱ روز ایجاد می‌شود.'+
       '\n\nفروش عمومی همچنان بسته است. این عملیات Xray را از طریق عامل امضاشده تغییر می‌دهد.'+
       '\n\nفقط اگر این سرور آزمایشی متعلق به خودتان است تأیید کنید.',[
-        btn('✅ ساخت اشتراک آزمایشی واقعی','start:'+ref),
+        btn('✅ شبیه‌سازی پرداخت موفق و صدور رایگان','start:'+ref),
+        btn('❌ شبیه‌سازی پرداخت ناموفق','decline:'+ref),
         btn('↩️ سرورهای آماده','list')
       ]);
   }
@@ -96,6 +106,11 @@ export async function e2eAction(env,actor,action,ref,nowMs=Date.now()){
           "WHERE p.id=? AND p.price_amount=0 AND p.active=0 AND p.quota_bytes=? "+
           "AND p.duration_days=1 AND c.state='active'"
         ).bind(orderId(ref),actor,TEST_PLAN,'admin-e2e:'+ref,actor,TEST_PLAN,QUOTA),
+        db.prepare(
+          "INSERT OR IGNORE INTO audit_events(event_id,actor_id,object_type,object_id,verb) "+
+          "SELECT ?,?,'sandbox',id,'simulated_approval' FROM orders WHERE id=? "+
+          "AND customer_telegram_id=? AND plan_id=? AND quoted_amount=0 AND state='approved'"
+        ).bind('sandbox:approve:'+ref,actor,orderId(ref),actor,TEST_PLAN),
       ]);
       if(Number(changes[1]?.meta?.changes)!==1 &&
          !await testState(db,ref,actor))
@@ -106,7 +121,7 @@ export async function e2eAction(env,actor,action,ref,nowMs=Date.now()){
     if(current.order_state==='approved'&&!current.subscription_id){
       const result=await reserveApprovedOrder(env,current.order_id,nowMs,node.id);
       if(result.status!=='reserved')
-        return view('⏸ درخواست ذخیره شد، اما صدور هنوز انجام نشده است. علت: '+result.status+
+        return view('⏸ درخواست ذخیره شد، اما صدور هنوز انجام نشده است.'+
           '\nپس از بهبود سلامت سرور، دوباره همین آزمون را انتخاب کنید.',[
             btn('🔄 تلاش مجدد','start:'+ref)]);
     }

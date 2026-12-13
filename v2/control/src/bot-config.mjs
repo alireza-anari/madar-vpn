@@ -58,7 +58,7 @@ async function configHome(env,nowMs){
     '\n\nبرای کانفیگ آزمایشی سرور، مسیر اول را انتخاب کنید. لینک مشتری فقط برای اشتراک فعال با مسیرهای مستقل تأییدشده صادر می‌شود.',[
     ...(env.ADMIN_DIRECT_ISSUE_ENABLED==='true'?[btn('➕ صدور کانفیگ جدید','direct:new'),btn('📋 کانفیگ‌های صادرشده','direct:list')]:[]),
     btn('🧪 صدور لینک تست سرور','trials:0'),
-    ...(adminE2eEnabled(env)?[btn('🔬 تست صدور واقعی UUID · ویژه مدیر','e2e:list')]:[]),
+    ...(adminE2eEnabled(env)?[btn('🔬 خرید و صدور آزمایشی مدیر','e2e:list')]:[]),
     btn('🔗 صدور لینک اشتراک فعال','subscriptions:0'),
   ]);
 }
@@ -167,7 +167,7 @@ export async function adminConfigAction(env,e,nowMs=Date.now()){
   if(key==='admin:configs'||key==='admin:configs:home')return configHome(env,nowMs);
   if(key.startsWith('admin:configs:direct:'))return directAction(env,e,nowMs);
   if(key==='admin:configs:e2e:list')return listE2e(env,e.actorId,nowMs);
-  const e2e=key.match(/^admin:configs:e2e:(view|start|status|link|end|revoke):([a-f0-9]{24})$/);
+  const e2e=key.match(/^admin:configs:e2e:(view|decline|start|status|link|end|revoke):([a-f0-9]{24})$/);
   if(e2e)return e2eAction(env,e.actorId,e2e[1],e2e[2],nowMs);
   const list=key.match(/^admin:configs:(trials|subscriptions):([0-9]{1,4})$/);
   if(list)return list[1]==='trials'?trialList(env,e,Number(list[2])):

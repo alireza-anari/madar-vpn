@@ -154,7 +154,7 @@ test('unhealthy node cannot create new test, but admin can revoke an existing E2
   const {raw,env}=fixture(),ref=await nodeUiRef(NODE);
   raw.prepare("UPDATE node_health SET observed_ms=? WHERE node_id=?").run(NOW-700000,NODE);
   const blocked=await resolveBotAction(env,event(ADMIN,'admin:configs:e2e:start:'+ref),NOW);
-  assert.match(blocked.text,/no_verified_capacity/);
+  assert.match(blocked.text,/صدور هنوز انجام نشده/);
   assert.equal(raw.prepare('SELECT COUNT(*) n FROM subscriptions').get().n,0);
   await resolveBotAction(env,event(ADMIN,'admin:configs:e2e:revoke:'+ref),NOW+1);
   assert.equal(raw.prepare('SELECT state FROM orders').get().state,'cancelled');
@@ -194,4 +194,30 @@ test('commercial cron cannot place an owner-only test on another healthy node',a
     await resolveBotAction(env,event(ADMIN,'admin:configs:e2e:start:'+ref),NOW);
     assert.equal(raw.prepare('SELECT node_id FROM node_allocations').get().node_id,NODE);
   }finally{raw.close();}
+});
+
+test('owner sandbox decline and approval are replay-safe and never record cash',async t=>{
+  const {raw,env}=fixture(),ref=await nodeUiRef(NODE);
+  t.after(()=>raw.close());
+  const act=(actor,key,id)=>resolveBotAction(env,event(actor,'admin:configs:e2e:'+key+':'+ref,id),NOW);
+  const count=table=>raw.prepare('SELECT COUNT(*) n FROM '+table).get().n;
+  const audit=()=>raw.prepare("SELECT verb FROM audit_events WHERE object_type='sandbox' ORDER BY id").all().map(r=>r.verb);
+  await act('100002','decline',201);
+  await act('100002','start',202);
+  assert.deepEqual(audit(),[]);
+  const preview=await act(ADMIN,'view',203);
+  const buttons=preview.replyMarkup.inline_keyboard.flat();
+  assert.ok(buttons.some(b=>b.callback_data.endsWith('decline:'+ref)));
+  assert.ok(buttons.every(b=>Buffer.byteLength(b.callback_data)<=64));
+  for(const id of [204,205])assert.match((await act(ADMIN,'decline',id)).text,/ناموفق/);
+  assert.deepEqual(audit(),['simulated_decline']);
+  assert.equal(count('orders'),0);
+  assert.equal(count('subscriptions'),0);
+  for(const id of [206,207])await act(ADMIN,'start',id);
+  await act(ADMIN,'decline',208);
+  assert.deepEqual(audit(),['simulated_decline','simulated_approval']);
+  assert.equal(count('orders'),1);
+  assert.equal(count('subscriptions'),1);
+  assert.equal(count('receipts'),0);
+  assert.equal(raw.prepare('SELECT quoted_amount FROM orders').get().quoted_amount,0);
 });
