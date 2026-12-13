@@ -56,3 +56,9 @@ table to its isolated staging D1. The table stores only the latest authenticated
 policy/health HTTP result by node, without credentials or client payloads.
 It has no authorization or accounting role. Previous Worker d12807b4-22b9-46be-903e-8beddea5894f
 can run unchanged with this table. Do not dispatch VPS actions or enable retail.
+
+## December 13 staging-only owner diagnosis form
+
+Release the node-specific Telegram inspection form to madar-v2-staging.
+No schema changes, VPS dispatch or sales activation. The previous Worker
+version is 7b297fcd-4464-46ef-b2f4-0b89d099bfa2.
