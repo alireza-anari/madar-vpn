@@ -172,6 +172,24 @@ class ControlledLeaseRecoveryTests(unittest.TestCase):
         self.assertTrue(fenced(self.state))
         self.assertEqual(self.snapshot()[0]['counter'],300)
 
+    def test_truncated_response_cannot_extend_lease_or_poison_recovery(self):
+        for failure in (json.JSONDecodeError('truncated','{',1),
+                        UnicodeDecodeError('utf8',bytes([255]),0,1,'incomplete')):
+            with patch('agent.runtime.poll_once'),patch('agent.runtime.send',side_effect=failure):
+                with self.assertRaisesRegex(OSError,'incomplete control response'):
+                    network_cycle('https://test.invalid',NODE,KEY,self.state,clock=lambda:self.now/1000)
+            self.runtime.tick()
+            self.assertTrue(self.use.active)
+            self.assertFalse(fenced(self.state))
+            self.assertEqual(read_marker(self.state)['policy_until_ms'],NOW+120000)
+        self.local_stop()
+        self.now+=20000
+        self.policy()
+        self.runtime.tick()
+        self.assertTrue(self.use.active)
+        self.assertFalse(fenced(self.state))
+        self.assertEqual(self.snapshot()[0]['total'],1300)
+
     def test_invalid_signed_policy_while_serving_stops_and_fences(self):
         self.policy(bad=True)
         with self.assertRaisesRegex(ValueError,'BAD_POLICY_SIGNATURE'):

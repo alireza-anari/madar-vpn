@@ -520,6 +520,11 @@ def network_cycle(origin,node_id,key,state,*,clock=time.time,opener=None):
     try:
         poll_once(origin,node_id,key,state/'desired',opener=opener,now=int(clock()))
         envelope=send(opener,origin,node_id,key,'GET','/api/node/v1/clients',max_response=384*1024)
+    except (json.JSONDecodeError,UnicodeDecodeError) as exc:
+        # A truncated response contains no signed decision. Keep the existing
+        # lease deadline and let local accounting checkpoint at expiry.
+        # A decoded but invalid signature still follows the strict path.
+        raise OSError('incomplete control response') from exc
     except ValueError:
         publish(state,POLICY,{'envelope':None},int(clock()*1000))
         raise
