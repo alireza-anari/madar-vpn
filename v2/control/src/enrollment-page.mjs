@@ -107,6 +107,13 @@ function lock(value){for(const id of ['nodeId','provider','region','userLimit','
 const diagnosticDetail={
   DIAG_RUNTIME_STARTED:'عامل مدار راه‌اندازی شد. وضعیت سفارش را در ربات بررسی کن.',
   DIAG_RUNTIME_START_FAILED:'عامل مدار راه‌اندازی نشد.',
+  DIAG_FENCED:'قفل حفاظتی مصرف فعال است. پیش از هر راه‌اندازی، سوابق پردازش و مصرف باید بررسی شوند.',
+  DIAG_LEASE_STOPPED:'توقف کنترل‌شده به علت اعتبار سیاست ثبت شده است. بازیابی به سیاست جدید و تطبیق مصرف نیاز دارد.',
+  DIAG_LEASE_EXPIRED:'مهلت سیاست ثبت‌شده گذشته است. دریافت سیاست جدید را بررسی کنید.',
+  DIAG_HEARTBEAT_STALE:'زمان آخرین گزارش محلی عامل قدیمی یا جلوتر از ساعت سرور است.',
+  DIAG_HEARTBEAT_INVALID:'ساختار گزارش محلی عامل معتبر نیست.',
+  DIAG_HEARTBEAT_MISSING:'فایل گزارش سلامت محلی عامل پیدا نشد.',
+  DIAG_PORTS_MISSING:'عامل خطای درگاه‌های اتصال یا آمار را ثبت کرده است.',
   DIAG_RUNTIME_ACTIVE:'عامل و Xray فعال هستند و خطای تازه‌ای در لاگ عامل دیده نشد.',
   DIAG_RUNTIME_DOWN:'عامل مدار فعال نیست.',
   DIAG_XRAY_DOWN:'سرویس Xray فعال نیست.',

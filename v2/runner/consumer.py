@@ -155,26 +155,57 @@ def remove_legacy_dependency(unit):
 def active(unit):
  return subprocess.run(['/usr/bin/systemctl','is-active','--quiet',unit],timeout=5).returncode==0
 runtime='madar-v2-runtime.service'
-code='DIAG_RUNTIME_ACTIVE'
-try:
+state=pathlib.Path('/var/lib/madar-v2/runtime')
+def state_code():
+ import time
+ if os.path.lexists(state/'generation-fence.json'):
+  return 'DIAG_FENCED'
+ try:
+  fd=os.open(state/'heartbeat.json',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+ except FileNotFoundError:
+  return 'DIAG_HEARTBEAT_MISSING'
+ with os.fdopen(fd,'rb') as stream:
+  info=os.fstat(stream.fileno())
+  if not stat.S_ISREG(info.st_mode) or info.st_size>65536:
+   return 'DIAG_HEARTBEAT_INVALID'
+  doc=json.loads(stream.read(65537))
+ if not isinstance(doc,dict):return 'DIAG_HEARTBEAT_INVALID'
+ if doc.get('phase')=='lease_stopped':return 'DIAG_LEASE_STOPPED'
+ now=int(time.time()*1000)
+ checked=doc.get('checked_ms')
+ until=doc.get('policy_until_ms')
+ if type(checked)!=int or type(until)!=int:return 'DIAG_HEARTBEAT_INVALID'
+ if until<=now:return 'DIAG_LEASE_EXPIRED'
+ if not 0<=now-checked<=45000:return 'DIAG_HEARTBEAT_STALE'
+ return None
+
+def runtime_result():
+ reason=state_code()
+ if reason=='DIAG_FENCED':return reason
  if not active(runtime):
-  code='DIAG_RUNTIME_DOWN'
-  if START_RUNTIME:
-   remove_legacy_dependency(runtime)
-   result=subprocess.run(['/usr/bin/systemctl','start',runtime],timeout=18)
-   code='DIAG_RUNTIME_STARTED' if result.returncode==0 and active(runtime) else 'DIAG_RUNTIME_START_FAILED'
- else:
-  log=subprocess.run(['/usr/bin/journalctl','-u',runtime,'--since','5 minutes ago','-n','100','--no-pager','-o','cat'],capture_output=True,text=True,timeout=8,check=True).stdout
-  faults=[line for line in log.splitlines() if line.startswith(('MADAR_RUNTIME_FAULT','MADAR_REMOTE_ERROR'))]
-  if faults:
-   last=faults[-1]
-   code='DIAG_RUNTIME_GENERATION' if ('XRAY_GENERATION_MISMATCH' in last or 'unrecognized Xray process generation' in last) else 'DIAG_RUNTIME_ERROR'
-  elif not active('madar-v2-xray.service'):code='DIAG_XRAY_DOWN'
-except (OSError,subprocess.SubprocessError):
+  if not START_RUNTIME:return 'DIAG_RUNTIME_DOWN'
+  remove_legacy_dependency(runtime)
+  result=subprocess.run(['/usr/bin/systemctl','start',runtime],timeout=18)
+  return 'DIAG_RUNTIME_STARTED' if result.returncode==0 and active(runtime) else 'DIAG_RUNTIME_START_FAILED'
+ if reason:return reason
+ if not active('madar-v2-xray.service'):return 'DIAG_XRAY_DOWN'
+ log=subprocess.run(['/usr/bin/journalctl','-u',runtime,'-u','madar-v2-runtime-network.service',
+  '-u','madar-v2-runtime-watchdog.service','--since','5 minutes ago','-n','100',
+  '--no-pager','-o','cat'],capture_output=True,text=True,errors='replace',timeout=8,check=True).stdout
+ faults=[line for line in log.splitlines() if line.startswith(('MADAR_RUNTIME_FAULT','MADAR_REMOTE_ERROR'))]
+ if faults:
+  last=faults[-1]
+  if 'XRAY_GENERATION_MISMATCH' in last or 'unrecognized Xray process generation' in last:return 'DIAG_RUNTIME_GENERATION'
+  if 'XRAY_PORTS_MISSING' in last:return 'DIAG_PORTS_MISSING'
+  return 'DIAG_RUNTIME_ERROR'
+ return 'DIAG_RUNTIME_ACTIVE'
+try:
+ code=runtime_result()
+except (OSError,subprocess.SubprocessError,ValueError,RecursionError):
  code='DIAG_REMOTE_FAILED'
 print(json.dumps({'code':code},separators=(',',':')))
 '''
-DIAG_CODES=frozenset({'DIAG_EXISTING_VPN','DIAG_PORT_443_BUSY','DIAG_PORT_8443_BUSY',
+DIAG_CODES=frozenset({'DIAG_FENCED','DIAG_LEASE_STOPPED','DIAG_LEASE_EXPIRED','DIAG_HEARTBEAT_STALE','DIAG_HEARTBEAT_INVALID','DIAG_HEARTBEAT_MISSING','DIAG_PORTS_MISSING','DIAG_EXISTING_VPN','DIAG_PORT_443_BUSY','DIAG_PORT_8443_BUSY',
     'DIAG_UNSUPPORTED_OS','DIAG_NO_ROOT','DIAG_SYSTEMD_MISSING','DIAG_GITHUB_UNREACHABLE',
     'DIAG_PRECHECK_OK','DIAG_REMOTE_FAILED','DIAG_RUNTIME_ACTIVE','DIAG_RUNTIME_DOWN',
     'DIAG_XRAY_DOWN','DIAG_RUNTIME_GENERATION','DIAG_RUNTIME_ERROR',

@@ -263,3 +263,37 @@ class ScopedResetRunnerTests(unittest.TestCase):
             'RESET_PREFLIGHT_BLOCKED')
         with self.assertRaisesRegex(consumer.RemoteCleanupError,'RESET_PREFLIGHT_BLOCKED'):
             consumer.cleanup_node(Transport(b'{"status":"RESET_PREFLIGHT_BLOCKED"}'),job,lambda:None)
+
+class RuntimeReadOnlyTests(unittest.TestCase):
+    def probe(self,marker=None,fence=False,log=''):
+        import io,tempfile,contextlib,time,subprocess
+        with tempfile.TemporaryDirectory() as root:
+            state=pathlib.Path(root)
+            if marker is not None:(state/'heartbeat.json').write_text(json.dumps(marker))
+            if fence:(state/'generation-fence.json').touch()
+            script=consumer.REMOTE_RUNTIME_DIAG.replace("pathlib.Path('/var/lib/madar-v2/runtime')","target")
+            def run(args,**kw):
+                self.assertIn(args[1],('is-active','-u'))
+                return subprocess.CompletedProcess(args,0,stdout=log)
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out),patch.object(subprocess,'run',side_effect=run):
+                exec(script,{'START_RUNTIME':False,'target':state})
+            result=json.loads(out.getvalue())
+            self.assertEqual(set(result),{'code'})
+            self.assertIn(result['code'],consumer.DIAG_CODES)
+            return result['code']
+
+    def test_persistent_fence_and_controlled_stop_are_distinct(self):
+        self.assertEqual(self.probe(fence=True),'DIAG_FENCED')
+        self.assertEqual(self.probe({'phase':'lease_stopped'}),'DIAG_LEASE_STOPPED')
+        self.assertEqual(self.probe(),'DIAG_HEARTBEAT_MISSING')
+        self.assertEqual(self.probe({}),'DIAG_HEARTBEAT_INVALID')
+
+    def test_marker_time_and_journal_are_redacted(self):
+        import time
+        now=int(time.time()*1000)
+        marker={'checked_ms':now,'policy_until_ms':now+110000}
+        self.assertEqual(self.probe(marker),'DIAG_RUNTIME_ACTIVE')
+        self.assertEqual(self.probe(marker,log='MADAR_RUNTIME_FAULT local XRAY_PORTS_MISSING private'),'DIAG_PORTS_MISSING')
+        self.assertEqual(self.probe(dict(marker,checked_ms=now-60000)),'DIAG_HEARTBEAT_STALE')
+        self.assertEqual(self.probe(dict(marker,policy_until_ms=now-1)),'DIAG_LEASE_EXPIRED')
