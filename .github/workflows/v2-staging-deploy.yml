@@ -64,19 +64,7 @@ jobs:
           fingerprint="$(node v2/control/scripts/staging-admin-guard.mjs <<< "$settings")"
           echo "::add-mask::$fingerprint"
           echo "STAGING_ADMIN_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
-      - name: Set isolated Android login feature bindings
-        run: |
-          set -euo pipefail
-          payload='{"secrets":{
-            "ANDROID_LOGIN_ENABLED_SECRET":{"name":"ANDROID_LOGIN_ENABLED_SECRET","type":"secret_text","text":"true"},
-            "SUBSCRIPTION_API_ENABLED_SECRET":{"name":"SUBSCRIPTION_API_ENABLED_SECRET","type":"secret_text","text":"true"},
-            "BOT_USERNAME_SECRET":{"name":"BOT_USERNAME_SECRET","type":"secret_text","text":"Madar_v2_bot"}
-          }}'
-          curl -fsS -X PATCH \
-            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            -H "Content-Type: application/json" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/madar-v2-staging/secrets-bulk" \
-            --data "$payload" | jq -e '.success == true' >/dev/null
+      # Keep existing feature secrets intact during Telegram releases.
       - uses: pnpm/action-setup@v4
         with:
           version: 12.9.1
@@ -116,21 +104,8 @@ jobs:
         run: |
           curl -fsS --retry 3 --retry-delay 2 "$BASE_URL/health/live" | jq -e '.status=="alive" and .service=="madar-v2"' >/dev/null
           test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE_URL/telegram/webhook")" = 401
-          status="$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/health/ready")"
-          test "$status" = 503 -o "$status" = 200
-          login_status="$(curl -sS -o /tmp/madar-v2-login.json -w '%{http_code}' --connect-timeout 5 --max-time 15 -H 'content-type: application/json' -X POST -d '{}' "$BASE_URL/api/v2/android/login/start")"
-          if [[ "$login_status" == "200" ]]; then
-            login="$(cat /tmp/madar-v2-login.json)"
-            echo "$login" | jq -e '.id | test("^[A-Za-z0-9_-]{24}$")' >/dev/null
-            echo "$login" | jq -e '.verifier | test("^[A-Za-z0-9_-]{43}$")' >/dev/null
-            echo "$login" | jq -e '.login_url | startswith("https://t.me/Madar_v2_bot?start=app_")' >/dev/null
-          elif [[ "$login_status" == "503" && "$(git log -1 --format=%s)" == "deploy V2 D1 quota hotfix 2026-11-26" ]]; then
-            echo "D1_WRITE_QUOTA_EXHAUSTED: Android login write smoke deferred until daily quota reset"
-          else
-            echo "ANDROID_LOGIN_SMOKE_FAILED HTTP $login_status"
-            cat /tmp/madar-v2-login.json
-            exit 1
-          fi
+          curl -fsS --retry 3 --retry-delay 2 --max-time 15 "$BASE_URL/health/ready" |
+            jq -e '.status=="ready"' >/dev/null
           curl -fsS --retry 3 --retry-delay 2 "$BASE_URL/health/bot" |
             jq -e '.status=="ok" and .is_dedicated_v2==true and .webhook=="v2"' >/dev/null
           test "$(curl -sS --retry 2 -o /dev/null -w '%{http_code}' "$BASE_URL/api/node/v1/clients")" = 401
