@@ -27,7 +27,7 @@ jobs:
         with:
           # Reviewed renewal-aware agent; never run mutable branch code with installer credentials.
           persist-credentials: false
-          ref: f21b1e87be8ae9ce660efc5a92614ed99a43223a
+          ref: 12fd92bb9a96a9576e66d110c31b48efc0c3ac47
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -42,7 +42,7 @@ jobs:
           test -f v2/node-agent/agent/account_policy.py
           test -f v2/node-agent/agent/runtime_install.py
           test -f v2/node-agent/agent/owned_reset.py
-          test "$(git rev-parse HEAD)" = "f21b1e87be8ae9ce660efc5a92614ed99a43223a"
+          test "$(git rev-parse HEAD)" = "12fd92bb9a96a9576e66d110c31b48efc0c3ac47"
       - name: Install fixed SSH client dependencies
         run: python3 -m pip install --disable-pip-version-check paramiko==5.0.0 cryptography==50.0.2
       - name: Verify GitHub and Cloudflare share the V2 runner service secret
