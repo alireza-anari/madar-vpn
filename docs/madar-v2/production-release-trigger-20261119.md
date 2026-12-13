@@ -41,3 +41,10 @@ Deploy merged PR #80 (`a29e3aea9a12421d9989a587a73994ff2e2cc24f`) to the isolate
 ## December 12 V2 launch isolation and installer pin
 
 Deploy merged PR #81 (`af486c0f3c72a40438efafb9a34d914d67ac9617`) to the isolated `madar-v2-staging` Worker. No new D1 migration, no VPS job dispatch, and no V1 changes. Keep checkout closed and preserve the administrator allowlist. Verify that staging invocation URL logs are disabled.
+
+## December 13 Telegram staging only
+
+Release add7aca (control and native systemd checks 49148992645) to the existing
+madar-v2-staging Worker. No pending D1 migration. Preserve administrator and
+feature bindings. Keep public checkout disabled. No VPS actions. Previous
+Worker version 0fb7c083-c258-4f5b-b4bb-fc88902d6cfc.
