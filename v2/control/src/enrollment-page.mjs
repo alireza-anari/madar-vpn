@@ -2,6 +2,7 @@
 export const enrollmentPage=String.raw`<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>افزودن سرور مدار V2</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
+[hidden]{display:none!important}
 :root{color-scheme:dark;--surface:#111f33;--surface2:#172b45;--line:#2d4564;--accent:#438df5;--muted:#a9bbd2}
 *{box-sizing:border-box}
 body{font:16px/1.9 system-ui,-apple-system,sans-serif;background:radial-gradient(ellipse at top,#18365a 0,#0b1628 48%,#07111f 100%);color:#eef4ff;max-width:600px;min-height:100vh;margin:0 auto;padding:28px 16px 40px}
