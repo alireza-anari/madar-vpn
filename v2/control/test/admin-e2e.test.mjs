@@ -221,3 +221,49 @@ test('owner sandbox decline and approval are replay-safe and never record cash',
   assert.equal(count('receipts'),0);
   assert.equal(raw.prepare('SELECT quoted_amount FROM orders').get().quoted_amount,0);
 });
+
+import {nodeHealthRoute} from '../src/node-health.mjs';
+import {exchangeSummary} from '../src/node-exchange.mjs';
+
+test('policy issuance and rejected health remain distinct, authenticated and bounded',async t=>{
+  const {raw,env}=fixture(),pending=[];
+  t.after(()=>raw.close());
+  const ctx={waitUntil:p=>pending.push(p)};
+  const request=()=>signed('GET','/api/node/v1/clients');
+  const forged=await request();
+  forged.headers.delete('x-madar-node-signature');
+  assert.equal((await nodeRoute(forged,env,NOW,ctx)).status,401);
+  assert.equal(pending.length,0);
+  await resolveBotAction(env,event(ADMIN,'admin:configs:e2e:start:'+await nodeUiRef(NODE)),NOW);
+  const response=await nodeRoute(await request(),env,NOW,ctx);
+  const client=(await response.json()).payload.clients[0];
+  assert.ok(client.uuid);
+  await nodeRoute(await request(),env,NOW+1000,ctx);
+  const rejected=await nodeHealthRoute(await signed('POST','/api/node/v1/health',{}),env,NOW,ctx);
+  assert.equal(rejected.status,409);
+  await Promise.all(pending);
+  const rows=raw.prepare('SELECT * FROM node_exchange ORDER BY stage').all();
+  assert.deepEqual(rows.map(r=>[r.stage,r.observed_ms,r.http_status]),[['health',NOW,409],['policy',NOW,200]]);
+  assert.ok(!JSON.stringify(rows).includes(client.uuid));
+  const node={id:NODE,desired_revision:1};
+  const summary=await exchangeSummary(env.DB,node,NOW+1500);
+  assert.match(summary,/امضاشده/);
+  assert.match(summary,/ناسازگاری/);
+  assert.doesNotMatch(await exchangeSummary(env.DB,node,NOW+600001),/امضاشده/);
+  assert.doesNotMatch(await exchangeSummary(env.DB,{...node,desired_revision:2},NOW),/امضاشده/);
+  assert.doesNotMatch(await exchangeSummary(env.DB,{...node,id:'another-node'},NOW),/امضاشده/);
+  await nodeRoute(await request(),{...env,SUBSCRIPTION_CREDENTIAL_KEY:null},NOW+2000,ctx);
+  await nodeRoute(await request(),env,NOW+1500,ctx);
+  await Promise.all(pending);
+  assert.equal(raw.prepare("SELECT http_status FROM node_exchange WHERE stage='policy'").get().http_status,503);
+});
+
+test('missing diagnostics table does not affect a signed policy response',async t=>{
+  const {raw,env}=fixture(),pending=[];
+  t.after(()=>raw.close());
+  raw.exec('DROP TABLE node_exchange');
+  const response=await nodeRoute(await signed('GET','/api/node/v1/clients'),env,NOW,{waitUntil:p=>pending.push(p)});
+  await Promise.all(pending);
+  assert.equal(response.status,200);
+  assert.ok((await response.json()).signature);
+});

@@ -1,3 +1,4 @@
+import {exchangeSummary} from './node-exchange.mjs';
 /** مدیریت فارسی سرورها و مسیرهای پیش‌نویس در محیط V2. */
 import {sectionNavigation,frameMessage,faStatus,faNumber,statusSymbol,panelHeading} from './bot-ux.mjs';
 import {manualAttestationEnabled,recordAdminCarrierTest} from './admin-carrier-accept.mjs';
@@ -284,7 +285,7 @@ function managementButtons(node,ref,active,jobState){
 export async function nodeDetails(db,ref,actor,env={}){
   const n=await nodeRecord(db,ref);
   if(!n)return panel('⚠️ سرور یافت نشد یا لینک انتخاب منقضی شده است.');
-  const [alloc,job,routes,variants,manual,ack,health]=await Promise.all([
+  const [alloc,job,routes,variants,manual,ack,health,exchange]=await Promise.all([
     activeAllocations(db,n.id),
     db.prepare('SELECT state,owner_id FROM node_bootstrap_jobs WHERE node_id=?').bind(n.id).first(),
     db.prepare("SELECT id,transport,state,listen_port,operator_hint FROM routes WHERE node_id=? ORDER BY id LIMIT 16").bind(n.id).all(),
@@ -293,6 +294,7 @@ export async function nodeDetails(db,ref,actor,env={}){
     db.prepare("SELECT operator,port,revision,confirmed_ms FROM admin_carrier_tests WHERE node_id=?").bind(n.id).all(),
     db.prepare("SELECT MAX(observed_ms) AS seen FROM node_acks WHERE node_id=? AND revision=? AND status='accepted'").bind(n.id,n.desired_revision).first(),
     db.prepare("SELECT revision,observed_ms,xray_healthy,stats_healthy FROM node_health WHERE node_id=?").bind(n.id).first(),
+    n.lifecycle==='ready'?exchangeSummary(db,n,Date.now()):'',
   ]);
   const routeRows=routes.results??[],variantRows=variants.results??[];
   const presentation=nodeStatusPresentation(n.lifecycle,job?.state,
@@ -307,13 +309,13 @@ export async function nodeDetails(db,ref,actor,env={}){
     job.owner_id===actor&&['provisioning','ready'].includes(n.lifecycle);
   const waitingForFieldTest=n.lifecycle==='provisioning'&&job?.state==='installed';
   const routeText=routeRows.length?routeRows.map(r=>
-    statusSymbol(r.state)+' '+r.transport.toUpperCase()+
+    (r.state==='ready'&&!healthFresh?'🟠':statusSymbol(r.state))+' '+r.transport.toUpperCase()+
     (r.operator_hint?' · '+(r.operator_hint==='mci'?'همراه اول':'ایرانسل'):'')+
     (r.listen_port?' :'+formatCount(r.listen_port):'')+
-    ' · '+faStatus(r.state)).join('\n'):'هنوز مسیری ثبت نشده است.';
+    ' · '+(r.state==='ready'&&!healthFresh?'سلامت تأیید نشده':faStatus(r.state))).join('\n'):'هنوز مسیری ثبت نشده است.';
   const carriers=variantRows.map(v=>
     (v.operator==='mci'?'همراه اول':'ایرانسل')+
-    ' :'+formatCount(v.port)+' · '+(v.published&&v.verified_ms?'منتشر و تأییدشده':'آزمایشی')).join('\n');
+    ' :'+formatCount(v.port)+' · '+(v.published&&v.verified_ms?(healthFresh?'منتشر شده':'تأیید قبلی، سلامت نامشخص'):'آزمایشی')).join('\n');
   const text=panelHeading('🖥','پرونده سرور',n.id)+
     '\n\n🌍 ارائه‌دهنده: '+n.provider+
     '\n📍 منطقه: '+n.region+
@@ -322,6 +324,7 @@ export async function nodeDetails(db,ref,actor,env={}){
     (n.lifecycle==='ready'?'\n📡 سلامت لحظه‌ای عامل: '+(healthFresh?'✅ تازه و معتبر':
       '🟠 آخرین گزارش '+(healthAge===null?'ثبت نشده':formatCount(healthAge)+' دقیقه پیش')+
       '؛ صدور جدید تا بازیابی ارتباط متوقف است. تأیید دو اپراتور محفوظ است.'):'')+
+    exchange+
     (n.lifecycle==='ready'&&!healthFresh&&ack?.seen>=Date.now()-600000&&ack.seen<=Date.now()?
       '\nعامل تنظیمات را تأیید کرده، اما سلامت Xray و هر دو پورت تأیید نشده است.':'')+
     '\n👤 ظرفیت: '+formatCount(alloc.n)+' / '+formatCount(n.user_limit)+

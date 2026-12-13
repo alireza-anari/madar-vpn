@@ -1,3 +1,4 @@
+import {observeExchange} from './node-exchange.mjs';
 import {unwrapClientUuid} from './subscription.mjs';
 import {promoteAdminPair} from './admin-carrier-accept.mjs';
 /** Independently authenticated V2 node desired-state protocol.
@@ -307,7 +308,7 @@ function sameMacHex(a,b) {
   return diff===0;
 }
 
-export async function nodeRoute(request,env,nowMs=Date.now()) {
+export async function nodeRoute(request,env,nowMs=Date.now(),ctx) {
   const path=new URL(request.url).pathname;
   if(path==='/api/node/v1/manifest' && request.method==='GET') {
     const auth=await authenticatedNode(request,env,nowMs);
@@ -319,7 +320,8 @@ export async function nodeRoute(request,env,nowMs=Date.now()) {
   }
   if(path==='/api/node/v1/clients' && request.method==='GET') {
     const auth=await authenticatedNode(request,env,nowMs);
-    return auth.error??clientManifest(env,auth,nowMs);
+    return auth.error??observeExchange(ctx,env.DB,auth,'policy',nowMs,
+      ()=>clientManifest(env,auth,nowMs));
   }
   if(path==='/api/node/v1/clients/ack' && request.method==='POST') {
     const auth=await authenticatedNode(request,env,nowMs);

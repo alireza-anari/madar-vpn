@@ -1,3 +1,4 @@
+import {observeExchange} from './node-exchange.mjs';
 /** Attested current Xray health, NOT a substitute for independently verified
  * MCI/Irancell observations. Requires a previously accepted two-carrier pair
  * at the same signed desired-state revision.
@@ -23,11 +24,14 @@ export function validHealth(doc,nowMs){
      doc.ports[0]!==443||doc.ports[1]!==8443)return false;
   return true;
 }
-export async function nodeHealthRoute(request,env,nowMs=Date.now()){
+export async function nodeHealthRoute(request,env,nowMs=Date.now(),ctx){
   if(request.method!=='POST'||new URL(request.url).pathname!=='/api/node/v1/health')
     return json({error:'not_found'},404);
   const auth=await authenticatedNode(request,env,nowMs);
   if(auth.error)return auth.error;
+  return observeExchange(ctx,env.DB,auth,'health',nowMs,()=>acceptHealth(auth,env,nowMs));
+}
+async function acceptHealth(auth,env,nowMs){
   let doc;
   try{doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(auth.raw));}
   catch{return json({error:'bad_request'},400);}

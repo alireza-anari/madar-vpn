@@ -349,7 +349,7 @@ export default {
       catch{return json({error:'field_temporary_failure'},503);}
     }
     if(path==='/api/node/v1/health') {
-      try{return await nodeHealthRoute(request,env);}
+      try{return await nodeHealthRoute(request,env,Date.now(),ctx);}
       catch{return json({error:'node_health_failure'},503);}
     }
     if(path==='/api/node/v1/usage' || path==='/api/node/v1/clients/revoked') {
@@ -357,7 +357,7 @@ export default {
       catch{return json({error:'usage_temporary_failure'},503);}
     }
     if(path.startsWith('/api/node/v1/')) {
-      try {return await nodeRoute(request,env);}
+      try {return await nodeRoute(request,env,Date.now(),ctx);}
       catch {return json({error:'node_temporary_failure'},503);}
     }
     if(request.method==='POST' && path==='/telegram/webhook') {
