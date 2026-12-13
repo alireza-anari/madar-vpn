@@ -1,3 +1,4 @@
+import {nodeFromRef} from './node-admin.mjs';
 import {deriveNodeKey} from './node-control.mjs';
 import {publicV4,reportInstall} from './node-auto.mjs';
 import {verifyTelegramSecret} from './telegram.mjs';
@@ -137,6 +138,19 @@ export async function enrollmentApi(req,env,now=Date.now(),dispatch=dispatchGith
     if(!publicKey||!env.RUNNER_SERVICE_SECRET||!(await executorReady(env,now)))
       return reply({error:env.V2_EXECUTOR_BACKEND==='github-actions'?'EXECUTOR_NOT_CONFIGURED':'RUNNER_OFFLINE'},503);
     return reply({publicKey});
+  }
+  if(path==='/api/enrollment/inspect'&&req.method==='GET'){
+    const node=await nodeFromRef(env.DB,new URL(req.url).searchParams.get('ref'));
+    if(!node||!['ready','degraded','provisioning'].includes(node.lifecycle))
+      return reply({error:'NOT_FOUND'},404);
+    const row=await env.DB.prepare(
+      "SELECT b.ip,j.spec_json FROM node_bootstrap_jobs b JOIN v2_runner_jobs j ON j.id=b.id "+
+      "WHERE b.node_id=? AND b.owner_id=? AND j.owner_id=? AND b.state='installed' "+
+      "AND j.kind='v2-install' AND j.state='ready' AND j.fingerprint IS NOT NULL"
+    ).bind(node.id,actor,actor).first();
+    const spec=row&&validateConnection(JSON.parse(row.spec_json));
+    if(!spec||spec.nodeId!==node.id||spec.ip!==row.ip)return reply({error:'NOT_FOUND'},404);
+    return reply({spec});
   }
   if(path==='/api/enrollment/reset-check'&&req.method==='GET'){
     const requested=new URL(req.url).searchParams.get('nodeId');

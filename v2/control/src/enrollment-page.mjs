@@ -36,6 +36,8 @@ input[type=checkbox]{width:auto;display:inline;accent-color:#438df5}
 <label>فایل کلید خصوصی<input id="keyfile" type="file"></label><label>رمز سرور یا رمز محافظ کلید<input id="password" type="password" autocomplete="off"></label><button id="install" type="submit">شروع نصب خودکار</button><button id="diagnose" type="button" hidden disabled>🔎 عیب‌یابی بدون نصب (فقط بررسی)</button><button id="clearFailed" type="button" hidden disabled>پاک‌سازی ثبت نصب ناموفق و شروع دوباره</button><button id="resetInstalled" type="button" hidden>🧹 پاک‌سازی V2 از سرور و نصب دوباره</button><p id="resetNote" hidden>فقط سرویس‌ها و فایل‌های اختصاصی V2 پاک می‌شوند. پیش از اقدام، سوابق اشتراک و میزان مصرف بررسی می‌شوند؛ برای نصب جدید شناسه تازه لازم است.</p><p id="diagnoseNote" hidden>فقط اطلاعات سیستم و دسترسی دانلود بررسی می‌شود؛ هیچ نصب یا حذفی انجام نمی‌شود. اطلاعات SSH فقط به‌صورت رمزگذاری‌شده ارسال می‌شوند.</p></fieldset></form><p id="status" role="status" aria-live="polite"></p>
 <script>
 const tg=window.Telegram?.WebApp;tg?.ready();const el=id=>document.getElementById(id),auth=tg?.initData||'';let publicKey,probeId,fingerprint,timer,busy=false,failedInstallId=null,failedNodeId=null,installedProbe=false,runtimeDownId=null,diagnosticId=null,probeExpires=0;
+const inspect=new URLSearchParams(location.search).get('inspect');
+const inspection=inspect!==null;
 const status=s=>el('status').textContent=s;
 const errors={PAIRING_KEY_NOT_CONFIGURED:'کلید عمومی رانر فعلی هنوز تنظیم نشده است.',RUNNER_OFFLINE:'اجراکننده مستقل V2 هنوز روی میزبان AWS متصل نشده است؛ هیچ نصبی شروع نمی‌شود.',RUNNER_NOT_CONFIGURED:'اتصال اجراکننده هنوز تنظیم نشده است.',EXECUTOR_NOT_CONFIGURED:'اجرای درخواستی هنوز به‌طور امن فعال نشده است.',EXECUTOR_DISPATCH_FAILED:'اجرای نصب در GitHub شروع نشد؛ هیچ تغییری در سرور انجام نشد.',AUTH_EXPIRED:'این صفحه را ببند و از ربات دوباره باز کن.',INVALID_TARGET:'مشخصات سرور معتبر نیست.',NODE_ALREADY_EXISTS:'این شناسه از نصب ناموفق قبلی در مدار ثبت شده است. پیش از تلاش مجدد، عیب‌یابی بدون نصب را اجرا کن.',PROBE_REQUIRED:'مهلت بررسی اتصال تمام شده یا اثر انگشت معتبر نیست؛ دوباره «بررسی اتصال» را بزن.',CLEAN_DIAG_REQUIRED:'ابتدا نتیجه موفق عیب‌یابی بدون نصب را دریافت کن.',NODE_RESET_UNSAFE:'پاک‌سازی خودکار امن نیست؛ این سرور داده وابسته دارد و باید بررسی شود.',JOB_ALREADY_PENDING:'یک کار در حال اجرا داری.',FAILED_INSTALL_REQUIRED:'درخواست نصب ناموفق قبلی پیدا نشد؛ صفحه را از ربات دوباره باز کن.',NODE_NOT_INSTALLED:'فقط سرور نصب‌شده متعلق به این مدیر قابل پاک‌سازی است.',NODE_HAS_ACTIVE_OR_USED_ACCOUNTS:'سرور دارای اشتراک فعال یا مصرف‌شده است. پاک‌سازی بدون تعیین تکلیف مشتریان مجاز نیست.',NODE_HAS_LIVE_TRIAL:'لینک آزمایشی هنوز معتبر است؛ پس از پایان اعتبار اقدام کن.',NODE_HAS_PAID_ORDERS:'سفارش پرداخت‌شده یا رسید تأییدشده به این سرور وابسته است.',RESET_HOST_MISMATCH:'IP ثبت‌شده برای این سرور با سرور متصل‌شده مطابقت ندارد.',RESET_EXPLICIT_CONSENT_REQUIRED:'تأیید صریح نام سرور و تطبیق اثر انگشت لازم است.',RESET_QUARANTINE_FAILED:'امکان جداسازی ایمن سرور از صدور کانفیگ وجود ندارد.',RESET_BLOCKED:'پاک‌سازی روی VPS به‌دلیل وجود داده مصرف یا فایل‌های ناشناس متوقف شد.',RESET_PREFLIGHT_BLOCKED:'پاک‌سازی قبل از هر تغییری روی VPS متوقف شد. وضعیت قبلی سرور و اطلاعات آن حفظ شدند؛ سلامت اتصال باید دوباره تأیید شود.',RESET_CLEANUP_FAILED:'پاک‌سازی روی سرور کامل نشد؛ وضعیت را قبل از تلاش مجدد بررسی کن.',RESET_DB_FINALIZATION_FAILED:'پاک‌سازی سمت سرور گزارش شد ولی بستن عملیات در دیتابیس کامل نشد؛ دوباره نصب نکن.'};
 async function api(path,data){const r=await fetch('/api/enrollment/'+path,{method:data?'POST':'GET',headers:{'content-type':'application/json','x-telegram-init-data':auth},...(data?{body:JSON.stringify(data)}:{})});const b=await r.json();if(!r.ok)throw Error(errors[b.error]||'عملیات انجام نشد؛ دوباره تلاش کن.');return b;}
@@ -103,7 +105,7 @@ async function restoreJob(){
   status('درخواست قبلی پایان یافته است؛ برای سرور دیگر، اطلاعات را تغییر بده.');
 }
 async function encrypt(value){const rsa=await crypto.subtle.importKey('jwk',publicKey,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);const aes=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt']);const iv=crypto.getRandomValues(new Uint8Array(12));const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},aes,new TextEncoder().encode(JSON.stringify(value)));const key=await crypto.subtle.encrypt('RSA-OAEP',rsa,await crypto.subtle.exportKey('raw',aes));return {v:1,key:b64(key),iv:b64(iv),data:b64(data)};}
-function lock(value){for(const id of ['nodeId','provider','region','userLimit','capacityGb','ip','port','username'])el(id).disabled=value;}
+function lock(value){for(const id of ['nodeId','provider','region','userLimit','capacityGb','ip','port','username'])el(id).disabled=value||inspection;}
 const diagnosticDetail={
   DIAG_RUNTIME_STARTED:'عامل مدار راه‌اندازی شد. وضعیت سفارش را در ربات بررسی کن.',
   DIAG_RUNTIME_START_FAILED:'عامل مدار راه‌اندازی نشد.',
@@ -152,8 +154,8 @@ Object.assign(installDetails,{
 });
 function showInstalledProbe(){
   installedProbe=true;
-  el('resetInstalled').hidden=false;el('resetInstalled').disabled=false;
-  el('resetNote').hidden=false;
+  el('resetInstalled').hidden=inspection;el('resetInstalled').disabled=inspection;
+  el('resetNote').hidden=inspection;
   el('fingerprint').textContent=fingerprint;
   el('credentials').hidden=false;
   el('install').disabled=true;
@@ -179,6 +181,10 @@ async function poll(id,kind){
         probeExpires=Date.now()+9*60*1000;
         if(b.installed){
           showInstalledProbe();
+        }else if(inspection){
+          probeId=null;
+          el('credentials').hidden=true;
+          return status('اثر انگشت یا مشخصات نصب مطابقت ندارد. عملیات متوقف شد.');
         }else if(failedInstallId&&failedNodeId===el('nodeId').value.trim()){
           showDiagnoseForInstall(failedInstallId,fingerprint,failedNodeId);
           status('اتصال برقرار است، اما ثبت نصب ناموفق قبلی هنوز وجود دارد. ابتدا «عیب‌یابی بدون نصب» را بزن.');
@@ -197,7 +203,7 @@ async function poll(id,kind){
         status('✅ پاک‌سازی اختصاصی V2 روی VPS تأیید شد. سابقه سرور قدیمی حفظ و دسترسی آن بازنشسته شد. شناسه جدید آماده است؛ دکمه «بررسی اتصال» را بزن و نصب جدید را انجام بده.');
       }else if(kind==='diagnose'){
         if(installedProbe){
-          runtimeDownId=b.safe_code==='DIAG_RUNTIME_DOWN'?id:null;
+          runtimeDownId=!inspection&&b.safe_code==='DIAG_RUNTIME_DOWN'?id:null;
           el('diagnose').textContent=runtimeDownId?'راه‌اندازی عامل مدار':'عیب‌یابی بدون نصب (فقط بررسی)';
           el('diagnose').disabled=false;
           status(diagnosisMessage(b.safe_code)+(runtimeDownId?' برای راه‌اندازی عامل، کلید را دوباره انتخاب کن.':''));
@@ -299,6 +305,7 @@ el('pairRunner').onclick=async()=>{
 el('probe').onclick=async()=>{if(busy||!el('form').reportValidity())return;busy=true;if(failedNodeId!==el('nodeId').value.trim()){failedInstallId=null;failedNodeId=null;}probeId=null;probeExpires=0;installedProbe=false;runtimeDownId=null;el('resetInstalled').hidden=true;el('resetNote').hidden=true;el('diagnose').textContent='عیب‌یابی بدون نصب (فقط بررسی)';el('diagnose').hidden=true;el('diagnoseNote').hidden=true;el('probe').disabled=true;el('credentials').hidden=true;el('trust').checked=false;try{const b={};for(const id of ['nodeId','provider','region','ip','username'])b[id]=el(id).value.trim();for(const id of ['userLimit','capacityGb','port'])b[id]=Number(el(id).value);const job=await api('probe',b);lock(true);poll(job.id,'probe');}catch(e){busy=false;el('probe').disabled=false;status('بررسی اتصال آغاز نشد: '+e.message);}};
 el('form').onsubmit=async e=>{
   e.preventDefault();
+  if(inspection)return;
   if(busy||failedInstallId||installedProbe||!probeId||!el('trust').checked){
     status('ابتدا اثر انگشت سرور را تأیید کن. برای نصب قبلی ناموفق، گزینه عیب‌یابی بدون نصب را بزن.');return;
   }
@@ -327,7 +334,17 @@ el('form').onsubmit=async e=>{
 };
 if(!auth)status('این صفحه را از دکمه افزودن سرور در ربات V2 باز کن.');
 else api('session').then(async s=>{
-  publicKey=s.publicKey;el('probe').disabled=false;
+  publicKey=s.publicKey;
+  if(inspection){
+    lock(true);
+    el('install').hidden=true;
+    const target=await api('inspect?ref='+encodeURIComponent(inspect));
+    restoreSpec(target.spec);
+    el('method').value='key';
+    el('probe').disabled=false;
+    return status('عیب‌یابی فقط‌خواندنی '+target.spec.nodeId+' · بررسی اتصال را بزنید. نصب و حذف غیرفعال است.');
+  }
+  el('probe').disabled=false;
   try{await restoreJob();}catch(e){status('بازیابی وضعیت قبلی ممکن نشد؛ دوباره تلاش کنید.');}
 }).catch(e=>{
   el('runnerPairing').hidden=false;

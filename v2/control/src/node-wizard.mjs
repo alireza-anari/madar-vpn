@@ -18,7 +18,7 @@ export function newNodePrompt() {
   ]}};
 }
 
-function enrollmentFormUrl(value) {
+export function enrollmentFormUrl(value) {
   if(typeof value!=='string')return null;
   try{
     const origin=new URL(value);

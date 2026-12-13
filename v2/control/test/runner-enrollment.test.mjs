@@ -495,3 +495,26 @@ test('installed-node diagnosis needs a matching owned probe and leaves the node 
   assert.equal((await DB.prepare('SELECT state FROM node_bootstrap_jobs WHERE id=?').bind(id).first()).state,'installed');
   DB.close();
 });
+
+import {nodeUiRef,nodeDetails} from '../src/node-admin.mjs';
+test('inspection uses owned installation instead of recent form data and never returns secrets',async()=>{
+  const DB=database(),now=1000000;
+  const env={DB,BOT_TOKEN:'test-token',ADMIN_TELEGRAM_IDS:'123,456',
+    RUNNER_ENROLLMENT_ENABLED:'true',NODE_ENROLLMENT_PUBLIC_ORIGIN:'https://test.example'};
+  const id=crypto.randomUUID(),ref=await nodeUiRef('test-node');
+  const spec={nodeId:'test-node',provider:'aws',region:'eu',userLimit:20,capacityGb:500,
+    ip:'8.8.8.8',port:22,username:'ubuntu',mode:'fresh'};
+  await DB.prepare("INSERT INTO nodes(id,provider,region,lifecycle,user_limit,byte_limit) VALUES('test-node','aws','eu','ready',20,500)").run();
+  await DB.prepare("INSERT INTO node_bootstrap_jobs(id,node_id,ip,owner_id,mode,state,created_ms,updated_ms) VALUES(?,'test-node','8.8.8.8','123','fresh','installed',?,?)").bind(id,now,now).run();
+  await DB.prepare("INSERT INTO v2_runner_jobs(id,owner_id,kind,spec_json,fingerprint,state,created_ms,expires_ms) VALUES(?,'123','v2-install',?,?,'ready',?,?)")
+    .bind(id,JSON.stringify({...spec,privateData:'hidden'}),'SHA256:'+'x'.repeat(43),now,now+600000).run();
+  const button=async actor=>(await nodeDetails(DB,ref,actor,env)).replyMarkup.inline_keyboard.flat().find(b=>b.web_app);
+  assert.equal((await button('123')).web_app.url,'https://test.example/enroll?inspect='+ref);
+  assert.equal(await button('456'),undefined);
+  const get=async user=>enrollmentApi(new Request('https://test.example/api/enrollment/inspect?ref='+ref,
+    {headers:{'x-telegram-init-data':await initData(env.BOT_TOKEN,user,1000)}}),env,now);
+  assert.equal((await get(456)).status,404);
+  assert.deepEqual(await (await get(123)).json(),{spec});
+  await DB.prepare("UPDATE node_bootstrap_jobs SET ip='8.8.4.4'").run();
+  assert.equal((await get(123)).status,404);
+});

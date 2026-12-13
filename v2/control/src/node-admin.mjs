@@ -1,3 +1,4 @@
+import {enrollmentFormUrl} from './node-wizard.mjs';
 import {exchangeSummary} from './node-exchange.mjs';
 /** مدیریت فارسی سرورها و مسیرهای پیش‌نویس در محیط V2. */
 import {sectionNavigation,frameMessage,faStatus,faNumber,statusSymbol,panelHeading} from './bot-ux.mjs';
@@ -337,7 +338,11 @@ export async function nodeDetails(db,ref,actor,env={}){
       '\n🔐 تأیید امضاشده عامل سرور: '+(Number(ack?.seen)>Date.now()-600000?'تازه و معتبر':'دریافت نشده یا منقضی؛ وضعیت آماده مسدود است')+
       '\nثبت نتیجهٔ تست به‌تنهایی جای تأیید سلامت عامل یا آزمون مستقل را نمی‌گیرد.':'')+
     '\n\n🔐 تغییر وضعیت فقط پس از تأیید انجام می‌شود؛ این بخش به VPS فرمان حذف نمی‌دهد.';
+  const form=env.RUNNER_ENROLLMENT_ENABLED==='true'&&job?.owner_id===actor&&
+    job.state==='installed'&&['ready','degraded','provisioning'].includes(n.lifecycle)
+    ?enrollmentFormUrl(env.NODE_ENROLLMENT_PUBLIC_ORIGIN):null;
   const buttons=[
+    ...(form?[[{text:'🔎 عیب‌یابی امن همین سرور',web_app:{url:form+'?inspect='+ref}}]]:[]),
     nodeButton('🔄 تازه‌سازی همین سرور','admin:node:view:'+ref),
     ...(job?.state==='installed'&&job.owner_id===actor&&n.lifecycle!=='retired'&&n.lifecycle!=='quarantined'?
       [nodeButton('🧪 لینک تست این سرور','admin:node:trialref:'+ref)]:[]),
