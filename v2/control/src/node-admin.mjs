@@ -169,10 +169,6 @@ async function resolveNodeRef(db,ref){
   }
   return result;
 }
-async function countNodes(db,sql){
-  const row=await db.prepare(sql).first();
-  return Number(row?.n??0);
-}
 function filterMenu(filter){
   const f=(name,title)=>({text:(filter===name?'✅ ':'')+title,callback_data:'v2:admin:nodes:'+name+':0'});
   return [
@@ -187,12 +183,13 @@ export function nodeStatusPresentation(lifecycle,installState,health=null,nowMs=
     return {label:'آماده آزمون',symbol:'🧪'};
   // Manual carrier acceptance persists, but new clients require fresh signed
   // runtime health. Do not silently present a stale node as available for issue.
-  if(lifecycle==='ready'&&health){
-    const recent=health.revision===health.desired_revision&&
+  if(lifecycle==='ready'){
+    if(!health)return {label:'سلامت تأیید نشده',symbol:'🟠'};
+    const recent=health.acked_revision===health.desired_revision&&health.revision===health.desired_revision&&
       health.xray_healthy===1&&health.stats_healthy===1&&
       Number.isFinite(health.observed_ms)&&
       health.observed_ms>=nowMs-600000&&health.observed_ms<=nowMs;
-    if(!recent)return {label:'آماده؛ گزارش عامل قدیمی',symbol:'🟠'};
+    if(!recent)return {label:'سلامت تأیید نشده',symbol:'🟠'};
   }
   return {label:faStatus(lifecycle),symbol:statusSymbol(lifecycle)};
 }
@@ -201,21 +198,26 @@ export function nodeStatusPresentation(lifecycle,installState,health=null,nowMs=
 export async function nodeOverview(db,{filter='all',page=0}={}){
   if(!Object.hasOwn(FILTERS,filter))filter='all';
   page=Number.isSafeInteger(page)&&page>=0&&page<=1000?page:0;
-  const sql=FILTERS[filter].sql;
-  const [total,ready,setup,testing,attention,quarantine,archived,filtered]=await Promise.all([
-    countNodes(db,'SELECT COUNT(*) AS n FROM nodes'),
-    countNodes(db,"SELECT COUNT(*) AS n FROM nodes n WHERE n.lifecycle='ready'"),
-    countNodes(db,'SELECT COUNT(*) AS n FROM nodes n WHERE '+FILTERS.setup.sql),
-    countNodes(db,'SELECT COUNT(*) AS n FROM nodes n WHERE '+FILTERS.testing.sql),
-    countNodes(db,"SELECT COUNT(*) AS n FROM nodes n WHERE n.lifecycle='degraded'"),
-    countNodes(db,"SELECT COUNT(*) AS n FROM nodes n WHERE n.lifecycle='quarantined'"),
-    countNodes(db,"SELECT COUNT(*) AS n FROM nodes n WHERE n.lifecycle='retired'"),
-    countNodes(db,'SELECT COUNT(*) AS n FROM nodes n WHERE '+sql),
-  ]);
+  const now=Date.now();
+  // One clock snapshot for counts, pagination and button labels. Only
+  // internal expressions are interpolated. No callback text enters SQL.
+  const live="n.lifecycle='ready' AND n.acked_revision=n.desired_revision "+
+    "AND h.revision=n.desired_revision AND h.xray_healthy=1 AND h.stats_healthy=1 "+
+    "AND h.observed_ms BETWEEN "+(now-600000)+" AND "+now;
+  const conditions=Object.fromEntries(Object.entries(FILTERS).map(([k,v])=>[k,v.sql]));
+  conditions.ready=live;
+  conditions.attention="n.lifecycle='degraded' OR (n.lifecycle='ready' AND NOT COALESCE(("+live+"),0))";
+  const sql=conditions[filter];
+  const counts=await db.prepare('SELECT '+Object.entries(conditions)
+    .map(([k,v])=>'COUNT(CASE WHEN '+v+' THEN 1 END) AS count_'+k).join(',')+
+    ' FROM nodes n LEFT JOIN node_health h ON h.node_id=n.id').first();
+  const {count_all:total,count_ready:ready,count_setup:setup,count_testing:testing,
+    count_attention:attention,count_quarantine:quarantine,count_archive:archived}=counts;
+  const filtered=counts['count_'+filter];
   const maxPage=Math.max(0,Math.ceil(filtered/PAGE_SIZE)-1);
   page=Math.min(page,maxPage);
   const list=(await db.prepare(
-    'SELECT n.id,n.provider,n.region,n.lifecycle,n.desired_revision,'+
+    'SELECT n.id,n.provider,n.region,n.lifecycle,n.desired_revision,n.acked_revision,'+
     'j.state AS install_state,h.revision,h.observed_ms,h.xray_healthy,h.stats_healthy '+
     'FROM nodes n LEFT JOIN node_bootstrap_jobs j ON j.node_id=n.id '+
     'LEFT JOIN node_health h ON h.node_id=n.id WHERE '+sql+
@@ -232,7 +234,7 @@ export async function nodeOverview(db,{filter='all',page=0}={}){
   const items=[];
   for(const n of list){
     const ref=await nodeUiRef(n.id);
-    const status=nodeStatusPresentation(n.lifecycle,n.install_state,n,Date.now());
+    const status=nodeStatusPresentation(n.lifecycle,n.install_state,n,now);
     items.push(nodeButton(status.symbol+' '+short(n.id,33)+' · '+status.label,
       'admin:node:view:'+ref));
   }
@@ -294,7 +296,7 @@ export async function nodeDetails(db,ref,actor,env={}){
   ]);
   const routeRows=routes.results??[],variantRows=variants.results??[];
   const presentation=nodeStatusPresentation(n.lifecycle,job?.state,
-    {...health,desired_revision:n.desired_revision},Date.now());
+    {...health,desired_revision:n.desired_revision,acked_revision:n.acked_revision},Date.now());
   const healthAge=Number.isFinite(health?.observed_ms)?
     Math.max(0,Math.floor((Date.now()-health.observed_ms)/60000)):null;
   const healthFresh=n.lifecycle==='ready'&&presentation.symbol==='🟢';
@@ -320,6 +322,8 @@ export async function nodeDetails(db,ref,actor,env={}){
     (n.lifecycle==='ready'?'\n📡 سلامت لحظه‌ای عامل: '+(healthFresh?'✅ تازه و معتبر':
       '🟠 آخرین گزارش '+(healthAge===null?'ثبت نشده':formatCount(healthAge)+' دقیقه پیش')+
       '؛ صدور جدید تا بازیابی ارتباط متوقف است. تأیید دو اپراتور محفوظ است.'):'')+
+    (n.lifecycle==='ready'&&!healthFresh&&ack?.seen>=Date.now()-600000&&ack.seen<=Date.now()?
+      '\nعامل تنظیمات را تأیید کرده، اما سلامت Xray و هر دو پورت تأیید نشده است.':'')+
     '\n👤 ظرفیت: '+formatCount(alloc.n)+' / '+formatCount(n.user_limit)+
     '\n📦 حجم تخصیص‌یافته: '+quotaLabel(alloc.bytes)+' / '+quotaLabel(n.byte_limit)+
     '\n\n🔀 مسیرهای سرور\n'+routeText+
