@@ -48,3 +48,11 @@ Release add7aca (control and native systemd checks 49148992645) to the existing
 madar-v2-staging Worker. No pending D1 migration. Preserve administrator and
 feature bindings. Keep public checkout disabled. No VPS actions. Previous
 Worker version 0fb7c083-c258-4f5b-b4bb-fc88902d6cfc.
+
+## December 13 signed exchange observations
+
+Release 2fef352 only to madar-v2-staging. Apply the additive 0034_node_exchange
+table to its isolated staging D1. The table stores only the latest authenticated
+policy/health HTTP result by node, without credentials or client payloads.
+It has no authorization or accounting role. Previous Worker d12807b4-22b9-46be-903e-8beddea5894f
+can run unchanged with this table. Do not dispatch VPS actions or enable retail.
